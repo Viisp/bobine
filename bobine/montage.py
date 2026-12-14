@@ -145,73 +145,186 @@ def split_filter(cam, game, top, border=SPLIT_BORDER):
             f"[st][sb]vstack")
 
 
-def edit_command(ff, src, keep, dst, enc="libx264", box=None, ass=False, audio=True, overlays=()):
-    """Commande ffmpeg du montage. keep : parties gardées [(début, fin)] ; box : cadre 9:16 (x, y, w, h) à agrandir
-    en 1080x1920 ; ass : incruster subs.ass (dossier de travail de ffmpeg, polices dans ./fonts).
-    Une seule partie qui commence au début, sans recadrage ni sous-titres : simple copie (instantané, sans perte).
-    Sinon réencodage (rapide avec la carte NVIDIA) : une copie ne peut couper que sur une image clé.
-    overlays : images posées par-dessus (émojis) [(png, x, y, taille, début, fin)], temps de la vidéo finale."""
+def atempo(rate):
+    """Chaîne atempo pour une vitesse quelconque (chaque maillon entre 0,5 et 2)."""
+    out, r = [], float(rate)
+    while r > 2.0 + 1e-6:
+        out.append("atempo=2.0")
+        r /= 2.0
+    while r < 0.5 - 1e-6:
+        out.append("atempo=0.5")
+        r /= 0.5
+    if abs(r - 1.0) > 1e-6:
+        out.append(f"atempo={r:.4f}")
+    return out
+
+
+ZOOM_RAMP = 0.35          # secondes pour entrer dans un zoom et en sortir (doux, comme CapCut)
+TRANS_D = 0.25            # durée d'une transition (fondu, flash) de chaque côté de la coupe
+
+
+def _zoom_chain(a, b, fx, size, punch):
+    """Zoom sur un morceau [a, b] (temps d'origine) : agrandi puis recadré à la taille d'origine. punch : petit coup de
+    zoom au début du morceau (transition « Coup de zoom »). Renvoie [] si rien à faire."""
+    zs = [f for f in fx if f["kind"] == "zoom" and f["a"] < b and f["b"] > a]
+    if not zs and not punch:
+        return []
+    w, h = size
+    T = f"(t+{a:.3f})"
+    zterm, xterm, yterm = ["1"], ["0.5"], ["0.5"]
+    for f in zs:
+        r = f"clip(min(({T}-{f['a']:.3f})/{ZOOM_RAMP},({f['b']:.3f}-{T})/{ZOOM_RAMP}),0,1)"
+        zterm.append(f"{float(f['scale']) - 1:.3f}*{r}")
+        xterm.append(f"{float(f['x']) - 0.5:.3f}*{r}")
+        yterm.append(f"{float(f['y']) - 0.5:.3f}*{r}")
+    if punch:
+        zterm.append("0.25*clip(1-t/0.3,0,1)")
+    z = "+".join(zterm)
+    cx, cy = "+".join(xterm), "+".join(yterm)
+    return [f"scale=w='2*trunc(iw*({z})/2)':h='2*trunc(ih*({z})/2)':eval=frame",
+            f"crop=w={w}:h={h}:x='clip(({cx})*in_w-{w}/2,0,in_w-{w})':y='clip(({cy})*in_h-{h}/2,0,in_h-{h})'"]
+
+
+def _look_chain(a, b, fx):
+    from .subs import LOOKS
+    out = []
+    for f in fx:
+        if f["kind"] == "look" and f["a"] < b and f["b"] > a and f.get("look") in LOOKS:
+            out.append(f"{LOOKS[f['look']][1]}:enable='between(t,{max(0.0, f['a'] - a):.3f},{f['b'] - a:.3f})'")
+    return out
+
+
+def _trans_at(t, trans):
+    for k, v in trans.items():
+        if abs(float(k) - t) < 0.02:
+            return v
+    return None
+
+
+def edit_command(ff, src, keep, dst, enc="libx264", box=None, ass=False, audio=True, overlays=(), extra=None):
+    """Commande ffmpeg du montage. keep : parties gardées [(début, fin)] ou [(début, fin, vitesse)] ; box : cadre 9:16
+    (x, y, w, h) à agrandir en 1080x1920, {"cam", "game", "top"} (Caméra + jeu) ou "youtube" (1920x1080) ;
+    ass : incruster subs.ass (dossier de travail de ffmpeg, polices dans ./fonts) ; overlays : images posées par-dessus
+    (émojis) [(png, x, y, taille, début, fin)], temps de la vidéo finale ; extra : {fx, trans, music, voice, size}
+    (effets, transitions, musiques, volume de la vidéo, taille de la vidéo d'origine).
+    Une seule partie qui commence au début, sans rien d'autre : simple copie (instantané, sans perte)."""
+    extra = extra or {}
+    fx, trans, music = extra.get("fx") or [], extra.get("trans") or {}, extra.get("music") or []
+    voice, size = float(extra.get("voice", 1.0)), extra.get("size")
+    keep = [(k[0], k[1], k[2] if len(k) > 2 else 1.0) for k in keep]
     base = [ff, "-hide_banner", "-y", "-nostats", "-progress", "pipe:1", "-loglevel", "error"]
     enc_args = [*encoder_args(enc, "h264", "high"), "-pix_fmt", "yuv420p"]
-    aud = ["-c:a", "aac", "-b:a", "192k"] if audio else []
+    aud = ["-c:a", "aac", "-b:a", "192k"]
     tail = ["-movflags", "+faststart", dst]
     post = []
-    if isinstance(box, dict):                 # modèle « Caméra + jeu » : {"cam": cadre, "game": cadre, "top": fraction}
+    if box == "youtube":
+        post.append("scale=1920:1080:force_original_aspect_ratio=decrease:flags=lanczos,"
+                    "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black,setsar=1")
+    elif isinstance(box, dict):               # modèle « Caméra + jeu » : {"cam": cadre, "game": cadre, "top": fraction}
         post.append(split_filter(box["cam"], box["game"], box["top"]))
     elif box:
         x, y, w, h = box
         post.append(f"crop={w}:{h}:{x}:{y},scale={TIKTOK_W}:{TIKTOK_H}:flags=lanczos,setsar=1")
     if ass:
         post.append("subtitles=subs.ass:fontsdir=fonts")
-    if overlays:
-        return _overlay_command(base, ff, src, keep, post, enc_args, aud, tail, audio, overlays)
-    if len(keep) == 1:
-        a, b = keep[0]
-        if a <= COPY_TOLERANCE and not post:
-            return base + ["-i", src, "-t", _ts(b - a), "-map", "0", "-c", "copy", "-movflags", "+faststart", dst]
-        vf = ["-vf", ",".join(post)] if post else []
-        return base + ["-ss", _ts(a), "-i", src, "-t", _ts(b - a), "-map", "0:v:0", "-map", "0:a?", *vf,
-                       *enc_args, *aud, *tail]
+    zoomy = any(f["kind"] == "zoom" for f in fx) or "zoom" in trans.values()
+    plain = not post and not overlays and not fx and not trans and not music and abs(voice - 1.0) < 1e-6
+    if len(keep) == 1 and keep[0][0] <= COPY_TOLERANCE and keep[0][2] == 1.0 and plain:
+        a, b, _r = keep[0]
+        return base + ["-i", src, "-t", _ts(b - a), "-map", "0", "-c", "copy", "-movflags", "+faststart", dst]
+    if zoomy and not size:
+        size = video_size(src)
+
     parts, labels = [], ""
-    for n, (a, b) in enumerate(keep):
-        parts.append(f"[0:v:0]trim=start={_ts(a)}:end={_ts(b)},setpts=PTS-STARTPTS[v{n}]")
-        labels += f"[v{n}]"
+    n = len(keep)
+    for i, (a, b, r) in enumerate(keep):
+        before = _trans_at(a, trans) if i > 0 else None              # transition à l'entrée de ce morceau
+        after = _trans_at(b, trans) if i < n - 1 else None
+        if i > 0 and before is None and keep[i - 1][1] < a - 0.02:   # coupe d'un morceau enlevé : clé sur l'un des bords
+            before = _trans_at(keep[i - 1][1], trans)
+        if i < n - 1 and after is None and keep[i + 1][0] > b + 0.02:
+            after = _trans_at(keep[i + 1][0], trans)
+        L = b - a
+        v = [f"trim=start={_ts(a)}:end={_ts(b)}", "setpts=PTS-STARTPTS"]
+        if size:
+            v += _zoom_chain(a, b, fx, size, before == "zoom")
+        v += _look_chain(a, b, fx)
+        d = min(TRANS_D * r, L / 2)
+        if before in ("fade", "flash"):
+            v.append(f"fade=t=in:st=0:d={d:.3f}:color={'black' if before == 'fade' else 'white'}")
+        if after in ("fade", "flash"):
+            v.append(f"fade=t=out:st={L - d:.3f}:d={d:.3f}:color={'black' if after == 'fade' else 'white'}")
+        if r != 1.0:
+            v.append(f"setpts=PTS/{r:.4f}")
+        parts.append(f"[0:v:0]{','.join(v)}[v{i}]")
+        labels += f"[v{i}]"
         if audio:
-            parts.append(f"[0:a:0]atrim=start={_ts(a)}:end={_ts(b)},asetpts=PTS-STARTPTS[a{n}]")
-            labels += f"[a{n}]"
-    graph = ";".join(parts) + f";{labels}concat=n={len(keep)}:v=1:a={1 if audio else 0}[vc]" + (f"[ao]" if audio else "")
-    graph += ";[vc]" + (",".join(post) if post else "null") + "[vo]"
-    maps = ["-map", "[vo]"] + (["-map", "[ao]"] if audio else [])
-    return base + ["-i", src, "-filter_complex", graph, *maps, *enc_args, *aud, *tail]
-
-
-def _overlay_command(base, ff, src, keep, post, enc_args, aud, tail, audio, overlays):
-    """Même montage, avec en plus des images (émojis) posées à des moments précis : tout dans un seul graphe."""
-    ins, parts = [], []
-    if len(keep) == 1:
-        a, b = keep[0]
-        ins = ["-ss", _ts(a), "-t", _ts(b - a), "-i", src]
-        vsrc, amap = "[0:v:0]", ["-map", "0:a?"]
+            ach = [f"atrim=start={_ts(a)}:end={_ts(b)}", "asetpts=PTS-STARTPTS"] + atempo(r)
+            parts.append(f"[0:a:0]{','.join(ach)}[a{i}]")
+            labels += f"[a{i}]"
+    if n > 1:
+        parts.append(f"{labels}concat=n={n}:v=1:a={1 if audio else 0}[vc]" + ("[ac]" if audio else ""))
     else:
-        labels = ""
-        for n, (a, b) in enumerate(keep):
-            parts.append(f"[0:v:0]trim=start={_ts(a)}:end={_ts(b)},setpts=PTS-STARTPTS[v{n}]")
-            labels += f"[v{n}]"
-            if audio:
-                parts.append(f"[0:a:0]atrim=start={_ts(a)}:end={_ts(b)},asetpts=PTS-STARTPTS[a{n}]")
-                labels += f"[a{n}]"
-        parts.append(f"{labels}concat=n={len(keep)}:v=1:a={1 if audio else 0}[vc]" + ("[ao]" if audio else ""))
-        ins = ["-i", src]
-        vsrc, amap = "[vc]", (["-map", "[ao]"] if audio else [])
-    parts.append(f"{vsrc}{','.join(post) if post else 'null'}[o0]")
-    for k, (png, x, y, size, a, b) in enumerate(overlays):
+        parts.append("[v0]null[vc]")
+        if audio:
+            parts.append("[a0]anull[ac]")
+    parts.append(f"[vc]{','.join(post) if post else 'null'}[o0]")
+    ins = ["-i", src]
+    k0 = 1
+    for k, (png, x, y, sz, ta, tb) in enumerate(overlays):
         ins += ["-i", png]
-        s = max(2, int(round(size)))
-        parts.append(f"[{k + 1}:v]scale={s}:{s},format=rgba[e{k}]")
-        parts.append(f"[o{k}][e{k}]overlay=x={int(round(x))}:y={int(round(y))}:enable='between(t,{a:.3f},{b:.3f})'"
+        s_ = max(2, int(round(sz)))
+        parts.append(f"[{k0 + k}:v]scale={s_}:{s_},format=rgba[e{k}]")
+        parts.append(f"[o{k}][e{k}]overlay=x={int(round(x))}:y={int(round(y))}:enable='between(t,{ta:.3f},{tb:.3f})'"
                      f"[o{k + 1}]")
+    vout = f"[o{len(overlays)}]"
+    total = sum((b - a) / r for a, b, r in keep)
+    # son : la vidéo (volume) + musiques (fondus, baisse sous la voix)
+    k0 += len(overlays)
+    mus = []
+    for m_i, m in enumerate(music):
+        ins += ["-i", m["path"]]
+        ln = max(0.1, min(float(m["len"]), total - float(m["at"])))
+        if ln <= 0.1:
+            continue
+        ch = [f"atrim=start={float(m.get('trim', 0)):.3f}:duration={ln:.3f}", "asetpts=PTS-STARTPTS",
+              "aformat=sample_rates=48000:channel_layouts=stereo", f"volume={float(m.get('vol', 0.6)):.3f}"]
+        if m.get("fade_in"):
+            ch.append(f"afade=t=in:st=0:d={min(1.5, ln / 3):.3f}")
+        if m.get("fade_out"):
+            fo = min(2.0, ln / 3)
+            ch.append(f"afade=t=out:st={ln - fo:.3f}:d={fo:.3f}")
+        at = int(round(float(m["at"]) * 1000))
+        ch.append(f"adelay={at}|{at}")
+        parts.append(f"[{k0 + m_i}:a:0]{','.join(ch)}[m{m_i}]")
+        mus.append((f"[m{m_i}]", bool(m.get("duck"))))
+    amap = []
+    if audio or mus:
+        voice_lbl = None
+        if audio:
+            parts.append(f"[ac]aformat=sample_rates=48000:channel_layouts=stereo,volume={voice:.3f}[vo0]")
+            voice_lbl = "[vo0]"
+        duck = [l for l, d in mus if d]
+        free = [l for l, d in mus if not d]
+        mixed = []
+        if duck and voice_lbl:
+            parts.append(f"{voice_lbl}asplit=2[vo1][key]")
+            parts.append(f"{''.join(duck)}amix=inputs={len(duck)}:normalize=0:duration=longest[dk]" if len(duck) > 1
+                         else f"{duck[0]}anull[dk]")
+            parts.append("[dk][key]sidechaincompress=threshold=0.02:ratio=10:attack=15:release=450[dkd]")
+            voice_lbl = "[vo1]"
+            mixed.append("[dkd]")
+        else:
+            free += duck
+        srcs = ([voice_lbl] if voice_lbl else []) + mixed + free
+        if len(srcs) > 1:
+            parts.append(f"{''.join(srcs)}amix=inputs={len(srcs)}:normalize=0:duration=longest,"
+                         f"apad,atrim=duration={total:.3f}[aout]")
+        else:
+            parts.append(f"{srcs[0]}apad,atrim=duration={total:.3f}[aout]")
+        amap = ["-map", "[aout]", *aud]
     graph = ";".join(parts)
-    return base + ins + ["-filter_complex", graph, "-map", f"[o{len(overlays)}]", *amap, *enc_args, *aud, *tail]
+    return base + ins + ["-filter_complex", graph, "-map", vout, *amap, *enc_args, "-t", _ts(total), *tail]
 
 
 class Export(QObject):
@@ -220,13 +333,16 @@ class Export(QObject):
     done = Signal(str)
     failed = Signal(str)
 
-    def __init__(self, src, keep, box=None, ass=None, fonts=None, suffix=None, overlays=()):
-        """keep : parties gardées ; ass : texte du fichier de sous-titres ; fonts : dossier des polices."""
+    def __init__(self, src, keep, box=None, ass=None, fonts=None, suffix=None, overlays=(), extra=None):
+        """keep : parties gardées ; ass : texte du fichier de sous-titres ; fonts : dossier des polices ;
+        extra : effets, transitions, musiques (voir edit_command)."""
         super().__init__()
         self.src, self.keep, self.box, self.ass, self.fonts = src, list(keep), box, ass, fonts
         self.overlays = list(overlays)
-        self.suffix = suffix or ("TikTok" if box else "sous-titres" if ass else "coupé")
-        self.total = max(0.1, sum(b - a for a, b in self.keep))
+        self.extra = extra or {}
+        self.suffix = suffix or ("YouTube" if box == "youtube" else "TikTok" if box else "montage" if self.extra.get("fx")
+                                 or self.extra.get("music") or ass else "coupé")
+        self.total = max(0.1, sum((k[1] - k[0]) / (k[2] if len(k) > 2 else 1.0) for k in self.keep))
         self.audio = has_audio(src)
         self.cwd = None
         self.proc = None
@@ -246,7 +362,7 @@ class Export(QObject):
             shutil.copytree(self.fonts, Path(self.cwd, "fonts"))
         self.dst = out_path(self.src, self.suffix)
         return edit_command(ff, self.src, self.keep, self.dst, enc, self.box, bool(self.ass), self.audio,
-                            self.overlays)
+                            self.overlays, self.extra)
 
     def _attempt(self, cmd):
         log("montage : " + " ".join(f'"{a}"' if " " in a else a for a in cmd[1:]))

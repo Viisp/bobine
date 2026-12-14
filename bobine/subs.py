@@ -115,6 +115,11 @@ class Project:
     case: str = "asis"         # asis | first | words | upper | lower (voir CASES)
     splits: list = field(default_factory=list)     # coups de ciseau (s)
     removed: list = field(default_factory=list)    # morceaux de vidéo enlevés [[début, fin], …]
+    music: list = field(default_factory=list)      # musiques et sons ajoutés (voir add_music), temps de la vidéo finale
+    voice: float = 1.0                             # volume du son de la vidéo (0 = muet, 2 = deux fois plus fort)
+    fx: list = field(default_factory=list)         # effets sur un moment (temps d'origine) : zoom, vitesse, look
+    texts: list = field(default_factory=list)      # textes libres (temps d'origine), en plus des sous-titres
+    trans: dict = field(default_factory=dict)      # transitions aux coups de ciseau {"12.345": "fade" | "flash" | "zoom"}
 
     # ---------- ciseau : morceaux de vidéo ----------
     def segments(self, dur):
@@ -171,6 +176,86 @@ class Project:
         self.removed = merge([[new if abs(a - old) < 1e-6 else a, new if abs(b - old) < 1e-6 else b]
                               for a, b in self.removed if (new if abs(b - old) < 1e-6 else b) - (new if abs(a - old) < 1e-6 else a) > 1e-3])
 
+    # ---------- son : musiques ajoutées, placées dans le temps de la vidéo finale (comme CapCut) ----------
+    def add_music(self, path, at, length, file_len):
+        m = {"path": str(path), "at": round(max(0.0, at), 3), "trim": 0.0, "len": round(max(0.5, length), 3),
+             "file_len": round(file_len, 3), "vol": 0.6, "fade_in": True, "fade_out": True, "duck": True}
+        self.music.append(m)
+        return m
+
+    def rate_at(self, t):
+        """Vitesse à ce moment (1 = normale ; ralenti < 1 < accéléré)."""
+        for f in self.fx:
+            if f["kind"] == "speed" and f["a"] <= t < f["b"]:
+                return float(f.get("rate", 1.0))
+        return 1.0
+
+    def keep_ext(self, dur):
+        """Parties gardées avec leur vitesse : [(début, fin, vitesse)], coupées aux bords des effets de vitesse."""
+        cuts = sorted({x for f in self.fx if f["kind"] == "speed" for x in (f["a"], f["b"])})
+        out = []
+        for a, b in self.keep(dur):
+            pts = [a] + [c for c in cuts if a < c < b] + [b]
+            for x, y in zip(pts, pts[1:]):
+                if y - x > 0.02:
+                    out.append((x, y, self.rate_at((x + y) / 2)))
+        return out
+
+    def out_len(self, dur):
+        return sum((b - a) / r for a, b, r in self.keep_ext(dur))
+
+    def to_out(self, t, dur):
+        """Temps de la vidéo d'origine → temps de la vidéo finale (un moment enlevé tombe sur la coupe suivante)."""
+        acc = 0.0
+        for a, b, r in self.keep_ext(dur):
+            if t < a:
+                return acc
+            if t <= b:
+                return acc + (t - a) / r
+            acc += (b - a) / r
+        return acc
+
+    def to_src(self, t, dur):
+        """Temps de la vidéo finale → temps de la vidéo d'origine."""
+        acc = 0.0
+        keep = self.keep_ext(dur)
+        for a, b, r in keep:
+            if t <= acc + (b - a) / r:
+                return a + max(0.0, t - acc) * r
+            acc += (b - a) / r
+        return keep[-1][1] if keep else 0.0
+
+    # ---------- effets, textes, transitions ----------
+    def add_fx(self, kind, a, b, **params):
+        f = {"kind": kind, "a": round(a, 3), "b": round(b, 3), **FX_KINDS[kind]["defaults"], **params}
+        if kind == "speed":                        # une seule vitesse à la fois sur un moment
+            self.fx = [g for g in self.fx if g["kind"] != "speed" or g["b"] <= a or g["a"] >= b]
+        self.fx.append(f)
+        return f
+
+    def zoom_at(self, t):
+        """(agrandissement, centre x, centre y) à ce moment, comme à l'export (entrée et sortie douces)."""
+        z, cx, cy = 1.0, 0.5, 0.5
+        for f in self.fx:
+            if f["kind"] == "zoom" and f["a"] <= t <= f["b"]:
+                r = min(1.0, max(0.0, min((t - f["a"]) / 0.35, (f["b"] - t) / 0.35)))
+                z += (float(f["scale"]) - 1) * r
+                cx += (float(f["x"]) - 0.5) * r
+                cy += (float(f["y"]) - 0.5) * r
+        return z, cx, cy
+
+    def look_at(self, t):
+        for f in self.fx:
+            if f["kind"] == "look" and f["a"] <= t <= f["b"]:
+                return f.get("look")
+        return None
+
+    def add_text(self, a, b, text="Ton texte"):
+        t = {"a": round(a, 3), "b": round(b, 3), "text": text, "x": 0.5, "y": 0.2, "size": 1.0, "color": "#FFFFFF",
+             "box": False, "font": ""}
+        self.texts.append(t)
+        return t
+
     def keep(self, dur):
         """Parties gardées [(début, fin)] dans l'ordre."""
         out, t = [], 0.0
@@ -184,7 +269,8 @@ class Project:
 
     # ---------- annuler (Ctrl+Z) ----------
     LOOK = ("color", "ocolor", "stroke", "bg", "bold", "underline", "italic", "spacing", "align")
-    FIELDS = ("style", "size", "accent", "pos", "case", "font", "emoji", "splits", "removed") + LOOK
+    FIELDS = ("style", "size", "accent", "pos", "case", "font", "emoji", "splits", "removed", "music", "voice", "fx", "texts",
+              "trans") + LOOK
 
     def snapshot(self):
         return copy.deepcopy(([(w.t, w.s, w.e, w.o, w.br) for w in self.words], [getattr(self, f) for f in self.FIELDS]))
@@ -228,6 +314,11 @@ class Project:
                     setattr(pr, f, type(getattr(pr, f))(d[f]))
             pr.splits = [float(x) for x in d.get("splits", [])]
             pr.removed = [[float(a), float(b)] for a, b in d.get("removed", [])]
+            pr.music = [dict(m) for m in d.get("music", []) if isinstance(m, dict) and m.get("path")]
+            pr.voice = float(d.get("voice", 1.0))
+            pr.fx = [dict(f) for f in d.get("fx", []) if isinstance(f, dict) and f.get("kind") in FX_KINDS]
+            pr.texts = [dict(t) for t in d.get("texts", []) if isinstance(t, dict)]
+            pr.trans = {str(k): v for k, v in d.get("trans", {}).items() if v in TRANSITIONS}
             return pr
         except (ValueError, TypeError, OSError):
             return None
@@ -375,6 +466,25 @@ class Project:
 
 PUNCT = ",.;:!?…«»\"'()"
 
+# effets sur un moment de la vidéo (comme CapCut), tous faits par ffmpeg à l'export, sans internet
+FX_KINDS = {
+    "zoom": {"name": "Zoom", "defaults": {"scale": 1.6, "x": 0.5, "y": 0.5}},
+    "speed": {"name": "Vitesse", "defaults": {"rate": 2.0}},
+    "look": {"name": "Effet", "defaults": {"look": "bw"}},
+}
+LOOKS = {   # nom affiché, filtre ffmpeg
+    "bw": ("Noir et blanc", "hue=s=0"),
+    "vivid": ("Couleurs vives", "eq=saturation=1.45:contrast=1.08"),
+    "warm": ("Chaud", "colorbalance=rs=0.12:gs=0.03:bs=-0.12"),
+    "cold": ("Froid", "colorbalance=rs=-0.1:bs=0.14"),
+    "vintage": ("Vintage", "curves=preset=vintage"),
+    "bright": ("Plus clair", "eq=brightness=0.08:gamma=1.1"),
+    "dark": ("Plus sombre", "eq=brightness=-0.06:contrast=1.12"),
+    "blur": ("Flou", "gblur=sigma=14"),
+}
+SPEEDS = [0.25, 0.5, 0.75, 1.5, 2.0, 3.0]
+TRANSITIONS = {"fade": "Fondu au noir", "flash": "Flash blanc", "zoom": "Coup de zoom"}
+
 
 def norm(t):
     return t.strip(PUNCT).lower()
@@ -392,13 +502,15 @@ def merge(ranges):
 
 def pieces(a, b, keep):
     """Moments de [a, b] (temps de la vidéo d'origine) qui restent après les coups de ciseau, en temps de la vidéo
-    exportée : [(début, fin)]."""
+    exportée : [(début, fin)]. keep : [(début, fin)] ou [(début, fin, vitesse)] (ralenti, accéléré)."""
     out, offset = [], 0.0
-    for ka, kb in keep:
+    for k in keep:
+        ka, kb = k[0], k[1]
+        r = k[2] if len(k) > 2 else 1.0
         x, y = max(a, ka), min(b, kb)
         if y - x > 0.01:
-            out.append((x - ka + offset, y - ka + offset))
-        offset += kb - ka
+            out.append(((x - ka) / r + offset, (y - ka) / r + offset))
+        offset += (kb - ka) / r
     return out
 
 
@@ -537,8 +649,9 @@ def ass_alpha(opacity):
     return f"&H{int(round((1 - opacity) * 255)):02X}&"
 
 
-def to_ass(project, w, h, measure, keep):
-    """Fichier ASS (libass) pour une vidéo w x h. keep : parties gardées de la vidéo (voir Project.keep)."""
+def to_ass(project, w, h, measure, keep, with_cues=True):
+    """Fichier ASS (libass) pour une vidéo w x h. keep : parties gardées de la vidéo (voir Project.keep_ext).
+    with_cues : sous-titres compris ; les textes libres (project.texts) y sont toujours."""
     head = [
         "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {w}", f"PlayResY: {h}", "WrapStyle: 2",
         "ScaledBorderAndShadow: yes", "YCbCr Matrix: TV.709", "",
@@ -559,7 +672,7 @@ def to_ass(project, w, h, measure, keep):
         for x, y in pieces(a, b, keep):
             ev.append(f"Dialogue: {layer},{ass_time(x)},{ass_time(y)},{cur['sname']},,0,0,0,,{{{tags}}}{text}")
 
-    for cue in project.cues():
+    for cue in (project.cues() if with_cues else []):
         placed, em, box = layout(project, cue, w, h, measure)
         view = project.cue_view(cue)
         st = view.st()
@@ -671,6 +784,22 @@ def to_ass(project, w, h, measure, keep):
                 top = p.base - em * cap_of(st["font"]) - pady
                 add(0, a, b, f"\\an7\\pos({p.x - padx:.1f},{top:.1f})\\p1\\bord0\\shad0\\1c{accent}",
                     rect_path(p.w + 2 * padx, em * cap_of(st["font"]) + 2 * pady + em * 0.06, em * 0.04))
+    # textes libres : posés où on les a placés, au-dessus des sous-titres
+    for t in project.texts:
+        txt = str(t.get("text", "")).replace("\n", "\\N").replace("{", "(").replace("}", ")")
+        if not txt.strip():
+            continue
+        font = t.get("font") if t.get("font") in FONT_SET else "montserrat"
+        wt = next(iter(FONT_SET[font]["files"]))
+        cur["sname"] = f"{font}{wt}"
+        fs = float(t.get("size", 1.0)) * h * 0.055
+        tags = (f"\\an5\\pos({float(t.get('x', 0.5)) * w:.1f},{float(t.get('y', 0.2)) * h:.1f})\\fs{fs:.1f}"
+                f"\\1c{ass_color(t.get('color', '#FFFFFF'))}\\fad(150,150)")
+        if t.get("box"):
+            tags += f"\\bord{fs * 0.25:.1f}\\3c&H000000&\\3a&H40&\\shad0"
+        else:
+            tags += f"\\bord{fs * 0.07:.1f}\\3c&H000000&\\shad{fs * 0.04:.1f}\\4a&H80&"
+        add(5, float(t["a"]), float(t["b"]), tags, txt)
     return "\n".join(head + ev) + "\n"
 
 

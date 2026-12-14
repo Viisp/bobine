@@ -7,7 +7,8 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QPoint, QPointF, QRectF, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import (QBrush, QColor, QFont, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPen, QShortcut)
+from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetricsF, QIcon, QImage, QKeySequence, QPainter, QPainterPath,
+                           QPen, QShortcut)
 try:                                                  # lecteur de Qt (image + son) ; sans lui, aperçu image par image via ffmpeg
     from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 except ImportError:
@@ -229,7 +230,23 @@ class Preview(QWidget):
         if self.split_on and self.src_size:
             self._paint_split(p)
         elif not self.image.isNull() and not t.isEmpty():
-            p.drawImage(t, self.image)
+            img = self.image
+            look = self.project.look_at(self.t) if self.project else None
+            if look == "bw":
+                img = img.convertToFormat(QImage.Format_Grayscale8)
+            z, cx, cy = self.project.zoom_at(self.t) if self.project else (1.0, 0.5, 0.5)
+            if z > 1.001:                              # zoom : on montre la partie agrandie, comme à l'export
+                iw, ih = img.width(), img.height()
+                w, h = iw / z, ih / z
+                x = min(max(cx * iw - w / 2, 0), iw - w)
+                y = min(max(cy * ih - h / 2, 0), ih - h)
+                p.drawImage(t, img, QRectF(x, y, w, h))
+            else:
+                p.drawImage(t, img)
+            tint = {"warm": QColor(255, 140, 40, 38), "cold": QColor(60, 140, 255, 38), "dark": QColor(0, 0, 0, 60),
+                    "bright": QColor(255, 255, 255, 30), "vintage": QColor(200, 150, 80, 50)}.get(look)
+            if tint is not None:
+                p.fillRect(t, tint)
         if self.tiktok and not self.split_on and self.src_size and not t.isEmpty():
             r = self._box_rect(t)
             shade = QPainterPath()
@@ -242,6 +259,34 @@ class Preview(QWidget):
         self._sub_rect = QRectF()
         if self.show_subs and self.project and self.project.words:
             self._paint_subs(p)
+        if self.project and self.project.texts:
+            self._paint_texts(p)
+
+    def _paint_texts(self, p):
+        """Textes libres visibles à ce moment, à leur place dans la vidéo finale (contour noir, comme à l'export)."""
+        r, w, h = self.out_frame()
+        if r.isEmpty():
+            return
+        for tx in self.project.texts:
+            if not (tx["a"] <= self.t <= tx["b"]) or not str(tx.get("text", "")).strip():
+                continue
+            f = QFont(subs.FONT_SET.get(tx.get("font") or "montserrat", subs.FONT_SET["montserrat"])["files"][
+                next(iter(subs.FONT_SET.get(tx.get("font") or "montserrat", subs.FONT_SET["montserrat"])["files"]))][1])
+            f.setPixelSize(max(6, int(float(tx.get("size", 1.0)) * h * 0.055 * r.height() / h)))
+            path = QPainterPath()
+            lines = str(tx["text"]).split("\n")
+            fm = QFontMetricsF(f)
+            cx, cy = r.x() + float(tx.get("x", 0.5)) * r.width(), r.y() + float(tx.get("y", 0.2)) * r.height()
+            top = cy - fm.height() * len(lines) / 2
+            for n, line in enumerate(lines):
+                path.addText(QPointF(cx - fm.horizontalAdvance(line) / 2, top + fm.ascent() + n * fm.height()), f, line)
+            if tx.get("box"):
+                p.fillRect(path.boundingRect().adjusted(-f.pixelSize() * 0.25, -f.pixelSize() * 0.2,
+                                                        f.pixelSize() * 0.25, f.pixelSize() * 0.2), QColor(0, 0, 0, 170))
+            else:
+                p.strokePath(path, QPen(QColor(0, 0, 0), max(1.0, f.pixelSize() * 0.12), Qt.SolidLine, Qt.RoundCap,
+                                        Qt.RoundJoin))
+            p.fillPath(path, QColor(tx.get("color", "#FFFFFF")))
 
     def _paint_split(self, p):
         rect = self._split_frame()
@@ -446,6 +491,40 @@ class Preview(QWidget):
         self.update()
         self.box_moved.emit()
 
+    def _drag_item(self, pos):
+        _k, kind, i, edge, x0, snap = self._drag
+        dt = (pos.x() - x0) / max(1, self.width() - 2 * self.PAD) * self.view_len
+        pr, d = self.project, self.duration
+        if kind in ("fx", "text"):
+            item = (pr.fx if kind == "fx" else pr.texts)[i]
+            a, b = snap["a"], snap["b"]
+            if edge == "m":
+                dt = min(max(dt, -a), d - b)
+                item["a"], item["b"] = round(a + dt, 3), round(b + dt, 3)
+            elif edge == "l":
+                item["a"] = round(min(max(0.0, a + dt), b - 0.2), 3)
+            else:
+                item["b"] = round(max(min(d, b + dt), a + 0.2), 3)
+        else:
+            m = pr.music[i]
+            at, ln, trim = float(snap["at"]), float(snap["len"]), float(snap.get("trim", 0))
+            flen = float(snap.get("file_len") or 1e9)
+            total = pr.out_len(d)
+            src_a = pr.to_src(at, d)
+            if edge == "m":
+                m["at"] = round(min(max(0.0, pr.to_out(src_a + dt, d)), max(0.0, total - 0.2)), 3)
+            elif edge == "r":
+                end = pr.to_out(pr.to_src(at + ln, d) + dt, d)
+                m["len"] = round(min(max(0.3, end - at), flen - trim), 3)
+            else:
+                new_at = min(max(0.0, pr.to_out(src_a + dt, d)), at + ln - 0.3)
+                delta = new_at - at
+                if trim + delta < 0:
+                    delta = -trim
+                    new_at = at + delta
+                m["at"], m["trim"], m["len"] = round(new_at, 3), round(trim + delta, 3), round(ln - delta, 3)
+        self.update()
+
     def mouseReleaseEvent(self, e):
         self._drag = None
         self.setCursor(Qt.OpenHandCursor if self.tiktok else Qt.ArrowCursor)
@@ -474,11 +553,16 @@ class Timeline(QWidget):
     selected = Signal(int)        # phrase choisie (indice), -1 = aucune
     seg_selected = Signal()
     cuts_changed = Signal()       # trait de coupe déplacé
+    item_selected = Signal(str, int)   # musique / effet / texte choisi ("", -1 = aucun)
+    items_changed = Signal()           # musique / effet / texte déplacé ou étiré
     RULER, TRACK_V, TRACK_S, GAP, PAD = 18, 34, 34, 6, 8
+    TRACK_E, TRACK_T, TRACK_M = 22, 22, 24
 
     def __init__(self):
         super().__init__()
-        self.setFixedHeight(self.RULER + self.TRACK_V + self.TRACK_S + 2 * self.GAP + 6)
+        self.setFixedHeight(self.RULER + self.TRACK_V + self.TRACK_E + self.TRACK_S + self.TRACK_T + self.TRACK_M
+                            + 5 * self.GAP + 6)
+        self.sel_item = ("", -1)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.ClickFocus)
         self.duration = 0.0
@@ -509,11 +593,50 @@ class Timeline(QWidget):
         v = self.view0 + (x - self.PAD) / max(1, self.width() - 2 * self.PAD) * self.view_len
         return min(self.duration, max(0.0, v))
 
+    def _all_rows(self):
+        """Pistes de haut en bas : vidéo, effets, sous-titres, textes, musique."""
+        out, y = {}, self.RULER + self.GAP
+        for key, hgt in (("v", self.TRACK_V), ("e", self.TRACK_E), ("s", self.TRACK_S), ("t", self.TRACK_T),
+                         ("m", self.TRACK_M)):
+            out[key] = QRectF(self.PAD, y, self.width() - 2 * self.PAD, hgt)
+            y += hgt + self.GAP
+        return out
+
     def _rows(self):
-        yv = self.RULER + self.GAP
-        ys = yv + self.TRACK_V + self.GAP
-        return QRectF(self.PAD, yv, self.width() - 2 * self.PAD, self.TRACK_V), \
-            QRectF(self.PAD, ys, self.width() - 2 * self.PAD, self.TRACK_S)
+        r = self._all_rows()
+        return r["v"], r["s"]
+
+    def _items(self):
+        """Blocs des pistes effets / textes / musique : (genre, indice, début, fin, piste, texte) en temps d'origine."""
+        if not self.project or not self.duration:
+            return []
+        pr, d, out = self.project, self.duration, []
+        for i, f in enumerate(pr.fx):
+            if f["kind"] == "zoom":
+                name = f"Zoom ×{float(f['scale']):.1f}"
+            elif f["kind"] == "speed":
+                name = f"Vitesse ×{float(f['rate']):g}"
+            else:
+                name = subs.LOOKS.get(f.get("look"), ("Effet",))[0]
+            out.append(("fx", i, f["a"], f["b"], "e", name))
+        for i, t in enumerate(pr.texts):
+            out.append(("text", i, t["a"], t["b"], "t", str(t.get("text", "")).replace("\n", " ")))
+        for i, m in enumerate(pr.music):
+            a = pr.to_src(float(m["at"]), d)
+            b = pr.to_src(float(m["at"]) + float(m["len"]), d)
+            out.append(("music", i, a, max(a + 0.05, b), "m", Path(m["path"]).stem))
+        return out
+
+    def _item_at(self, pos):
+        rows = self._all_rows()
+        for kind, i, a, b, row, _n in self._items():
+            if not rows[row].adjusted(0, -2, 0, 2).contains(pos):
+                continue
+            x0, x1 = self._x(a), self._x(b)
+            if x0 - 4 <= pos.x() <= x1 + 4:
+                edge = "l" if abs(pos.x() - x0) <= 6 else "r" if abs(pos.x() - x1) <= 6 else "m"
+                return kind, i, edge
+        return None
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -521,8 +644,8 @@ class Timeline(QWidget):
         rv, rs = self._rows()
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(C.surface))
-        p.drawRoundedRect(rv, 3, 3)
-        p.drawRoundedRect(rs, 3, 3)
+        for r_ in self._all_rows().values():
+            p.drawRoundedRect(r_, 3, 3)
         if not self.duration:
             return
         p.setClipRect(QRectF(self.PAD, 0, self.width() - 2 * self.PAD, self.height()))
@@ -573,6 +696,33 @@ class Timeline(QWidget):
                 p.setPen(QColor(C.t1))
                 p.drawText(r.adjusted(5, 0, -4, 0), Qt.AlignVCenter | Qt.AlignLeft,
                            p.fontMetrics().elidedText(text, Qt.ElideRight, int(r.width() - 9)))
+        # pistes effets, textes, musique
+        rows = self._all_rows()
+        colors = {"fx": QColor(124, 58, 237, 150), "text": QColor(56, 189, 248, 120), "music": QColor(34, 197, 94, 120)}
+        f.setPixelSize(10)
+        p.setFont(f)
+        for kind, i, a, b, row, name in self._items():
+            rr = rows[row]
+            r = QRectF(self._x(a), rr.y() + 2, max(3.0, self._x(b) - self._x(a) - 1), rr.height() - 4)
+            sel = self.sel_item == (kind, i)
+            p.setPen(QPen(QColor(C.accent), 1.5) if sel else Qt.NoPen)
+            p.setBrush(colors[kind])
+            p.drawRoundedRect(r, 2, 2)
+            if r.width() > 16:
+                p.setPen(QColor(C.t1))
+                p.drawText(r.adjusted(5, 0, -4, 0), Qt.AlignVCenter | Qt.AlignLeft,
+                           p.fontMetrics().elidedText(name, Qt.ElideRight, int(r.width() - 9)))
+        if self.project:                           # transitions : losange sur le trait de coupe
+            rv = rows["v"]
+            for k, kind in self.project.trans.items():
+                x = self._x(float(k))
+                d = QPainterPath()
+                d.moveTo(x, rv.y() - 1)
+                d.lineTo(x + 5, rv.y() + 5)
+                d.lineTo(x, rv.y() + 11)
+                d.lineTo(x - 5, rv.y() + 5)
+                d.closeSubpath()
+                p.fillPath(d, QColor(C.accent))
         # tête de lecture
         x = self._x(self.pos)
         p.setPen(Qt.NoPen)
@@ -608,6 +758,18 @@ class Timeline(QWidget):
         if cut is not None:
             self._drag = ("split", cut)
             return
+        hit = self._item_at(pos)
+        if hit:
+            kind, i, edge = hit
+            self.sel_item = (kind, i)
+            self.item_selected.emit(kind, i)
+            item = {"fx": self.project.fx, "text": self.project.texts, "music": self.project.music}[kind][i]
+            self._drag = ("item", kind, i, edge, pos.x(), dict(item))
+            self.update()
+            return
+        if self.sel_item[0]:
+            self.sel_item = ("", -1)
+            self.item_selected.emit("", -1)
         n, edge = self._cue_at(pos)
         if n >= 0:
             c = self.cues[n]
@@ -633,11 +795,17 @@ class Timeline(QWidget):
         pos = e.position()
         if not self._drag:
             n, edge = self._cue_at(pos)
+            hit = self._item_at(pos)
+            if hit:
+                edge = hit[2]
             self.setCursor(Qt.SizeHorCursor if edge in ("l", "r") or self._split_at(pos) is not None
                            else Qt.OpenHandCursor if edge == "m" else Qt.PointingHandCursor)
             return
         if self._drag[0] == "seek":
             self.seek.emit(self._t(pos.x()))
+            return
+        if self._drag[0] == "item":
+            self._drag_item(pos)
             return
         if self._drag[0] == "split":
             cur = self._drag[1]
@@ -665,6 +833,8 @@ class Timeline(QWidget):
         self.changed.emit()
 
     def mouseReleaseEvent(self, e):
+        if self._drag and self._drag[0] == "item":
+            self.items_changed.emit()
         was_cue = bool(self._drag and self._drag[0] == "cue")
         if self._drag and self._drag[0] == "split":
             self.seg_selected.emit()
@@ -838,7 +1008,8 @@ class MontageWindow(QWidget):
         self.short_btn.setToolTip("Enlève les blancs, passe en vertical et écrit les sous-titres, d'un coup")
         self.short_btn.clicked.connect(lambda: self.make_short())
         head.addWidget(self.short_btn)
-        self.mode = Segmented([("full", "Original"), ("tiktok", "TikTok 9:16"), ("split", "Caméra + jeu")], "full")
+        self.mode = Segmented([("full", "Original"), ("tiktok", "TikTok 9:16"), ("split", "Caméra + jeu"),
+                               ("youtube", "YouTube 16:9")], "full")
         self.mode.setToolTip("Caméra + jeu : vidéo verticale avec ta caméra en haut (avec contour) et le jeu en bas")
         self.mode_key = "full"
         self.mode.changed.connect(self._mode_changed)
@@ -851,7 +1022,12 @@ class MontageWindow(QWidget):
         self.preview.project = self.project
         self.preview.subs_moved.connect(self._touched)
         body.addWidget(self.preview, 1)
-        body.addWidget(self._side())
+        self.side_stack = QStackedWidget()
+        self.side_stack.setFixedWidth(340)
+        self.side_stack.addWidget(self._side())
+        self.inspector = QWidget()
+        self.side_stack.addWidget(self.inspector)
+        body.addWidget(self.side_stack)
         lay.addLayout(body, 1)
 
         row = QHBoxLayout()
@@ -880,6 +1056,23 @@ class MontageWindow(QWidget):
         row.addWidget(self.time_lbl)
         lay.addLayout(row)
 
+        add = QHBoxLayout()
+        add.setSpacing(6)
+        add.addWidget(label("Ajouter", "faint"))
+        for text, ic, tip, fn in (
+                ("Musique", "audio", "Ajoute une musique ou un son de ton PC à la tête de lecture", self.add_music),
+                ("Zoom", "lens", "Zoom doux sur une zone, à la tête de lecture (2 s, à étirer)", lambda: self.add_fx("zoom")),
+                ("Vitesse", "retry", "Ralenti ou accéléré sur un moment", lambda: self.add_fx("speed")),
+                ("Effet", "image", "Noir et blanc, couleurs, flou… sur un moment", lambda: self.add_fx("look")),
+                ("Texte", "text", "Un titre ou un texte libre, à placer où tu veux", self.add_text),
+                ("Transition", "arrow", "Fondu, flash ou coup de zoom sur la coupe la plus proche", self.add_transition)):
+            b = button(text, "secondary", compact=True, icon=ic)
+            b.setToolTip(tip)
+            b.clicked.connect(lambda _=False, f=fn: f())
+            add.addWidget(b)
+        add.addStretch()
+        lay.addLayout(add)
+
         self.bar = Timeline()
         self.bar.project = self.project
         self.bar.seek.connect(self._seek)
@@ -887,6 +1080,8 @@ class MontageWindow(QWidget):
         self.bar.selected.connect(self._cue_clicked)
         self.bar.seg_selected.connect(self._seg_selected)
         self.bar.cuts_changed.connect(self._cuts_changed)
+        self.bar.item_selected.connect(self._item_selected)
+        self.bar.items_changed.connect(self._items_changed)
         lay.addWidget(self.bar)
 
         foot = QHBoxLayout()
@@ -906,6 +1101,7 @@ class MontageWindow(QWidget):
         self.srt_btn.clicked.connect(self.save_srt)
         foot.addWidget(self.srt_btn)
         self.export_btn = button("Exporter", "primary", icon="download")
+        self.export_btn.setMinimumWidth(210)
         self.export_btn.clicked.connect(self.start_export)
         foot.addWidget(self.export_btn)
         lay.addLayout(foot)
@@ -935,6 +1131,10 @@ class MontageWindow(QWidget):
             self.player.playbackStateChanged.connect(self._state)
             self.player.errorOccurred.connect(lambda _e, msg: self._error(msg))
             self.player.setSource(QUrl.fromLocalFile(path))
+            self.music_player = QMediaPlayer(self)        # musique ajoutée : jouée en même temps que l'aperçu
+            self.music_out = QAudioOutput(self)
+            self.music_player.setAudioOutput(self.music_out)
+            self._music_src = None
         else:
             self.play_btn.hide()
             self._still_t = 0.0
@@ -1183,7 +1383,8 @@ class MontageWindow(QWidget):
         self._save_timer.start()
 
     def _save(self):
-        if self.project.words or self.project.splits or self.project.removed:
+        if self.project.words or self.project.splits or self.project.removed or self.project.music \
+                or self.project.voice != 1.0:
             try:
                 self.project.save(self.path)
             except OSError as e:
@@ -1444,6 +1645,219 @@ class MontageWindow(QWidget):
         self._update_keep()
         self._touched()
 
+    # ---------- musique, effets, textes, transitions (comme CapCut) ----------
+    def _range_here(self, length=2.0):
+        d = self.bar.duration
+        a = min(self.bar.pos, max(0.0, d - 0.5))
+        return a, min(d, a + length)
+
+    def add_music(self):
+        if not self.bar.duration:
+            return
+        from PySide6.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getOpenFileName(self, "Choisir une musique ou un son", str(Path(self.path).parent),
+                                              "Sons (*.mp3 *.wav *.m4a *.aac *.ogg *.flac *.opus *.wma *.mp4 *.mkv)")
+        if not path:
+            return
+        flen = media_duration(path) or 0.0
+        if flen <= 0.2:
+            self.status.setText("Ce fichier n'a pas de son lisible.")
+            return
+        d = self.bar.duration
+        at = self.project.to_out(self.bar.pos, d)
+        total = self.project.out_len(d)
+        m = self.project.add_music(path, at, min(flen, max(0.5, total - at)), flen)
+        self._select_new("music", self.project.music.index(m))
+
+    def add_fx(self, kind):
+        if not self.bar.duration:
+            return
+        a, b = self._range_here(2.0 if kind != "look" else 4.0)
+        f = self.project.add_fx(kind, a, b)
+        self._select_new("fx", self.project.fx.index(f))
+
+    def add_text(self):
+        if not self.bar.duration:
+            return
+        a, b = self._range_here(3.0)
+        t = self.project.add_text(a, b)
+        self._select_new("text", self.project.texts.index(t))
+
+    def add_transition(self):
+        cuts = [t for t in self.project.splits if 0 < t < self.bar.duration]
+        if not cuts:
+            self.status.setText("Coupe d'abord la vidéo (S) : une transition se pose sur une coupe.")
+            return
+        cut = min(cuts, key=lambda t: abs(t - self.bar.pos))
+        from PySide6.QtWidgets import QMenu
+        menu = QMenu(self)
+        cur = next((v for k, v in self.project.trans.items() if abs(float(k) - cut) < 0.02), None)
+        for k, name in list(subs.TRANSITIONS.items()) + [("", "Aucune")]:
+            a = menu.addAction(("✓  " if (cur or "") == k else "    ") + name)
+            a.triggered.connect(lambda _=False, k=k: self._set_transition(cut, k))
+        menu.exec(self.cursor().pos())
+
+    def _set_transition(self, cut, kind):
+        self.project.trans = {k: v for k, v in self.project.trans.items() if abs(float(k) - cut) >= 0.02}
+        if kind:
+            self.project.trans[f"{cut:.3f}"] = kind
+        self.status.setText(f"Transition : {subs.TRANSITIONS.get(kind, 'aucune').lower()} à {fmt_time(cut, True)}.")
+        self._items_changed()
+
+    def _select_new(self, kind, i):
+        self.bar.sel_item = (kind, i)
+        self._item_selected(kind, i)
+        self._items_changed()
+
+    def _items_changed(self):
+        self.bar.update()
+        self.preview.update()
+        self._update_keep()
+        self._touched()
+
+    def _item_selected(self, kind, i):
+        """Panneau de droite : réglages de la musique / de l'effet / du texte choisi (sinon les sous-titres)."""
+        old = self.inspector
+        self.inspector = self._build_inspector(kind, i) if kind else QWidget()
+        self.side_stack.insertWidget(1, self.inspector)
+        self.side_stack.removeWidget(old)
+        old.deleteLater()
+        self.side_stack.setCurrentIndex(1 if kind else 0)
+
+    def _close_inspector(self):
+        self.bar.sel_item = ("", -1)
+        self.bar.update()
+        self._item_selected("", -1)
+
+    def _delete_item(self, kind, i):
+        lst = {"fx": self.project.fx, "text": self.project.texts, "music": self.project.music}[kind]
+        if 0 <= i < len(lst):
+            del lst[i]
+        self._close_inspector()
+        self._items_changed()
+
+    def _build_inspector(self, kind, i):
+        lst = {"fx": self.project.fx, "text": self.project.texts, "music": self.project.music}[kind]
+        if not 0 <= i < len(lst):
+            return QWidget()
+        item = lst[i]
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(10)
+        head = QHBoxLayout()
+        title = {"music": "Musique", "text": "Texte"}.get(kind) or subs.FX_KINDS[item["kind"]]["name"]
+        head.addWidget(label(title, "h2"))
+        head.addStretch()
+        back = button("", "ghost", compact=True, icon="x")
+        back.setToolTip("Fermer (retour aux sous-titres)")
+        back.clicked.connect(self._close_inspector)
+        head.addWidget(back)
+        v.addLayout(head)
+        g = QGridLayout()
+        g.setHorizontalSpacing(10)
+        g.setVerticalSpacing(10)
+        g.setColumnStretch(1, 1)
+        rows = [0]
+
+        def line(name, widget):
+            g.addWidget(label(name, "muted"), rows[0], 0)
+            g.addWidget(widget, rows[0], 1)
+            rows[0] += 1
+
+        def slider(lo, hi, val, fn, fmt=lambda x: f"{x}"):
+            box = QWidget()
+            hl = QHBoxLayout(box)
+            hl.setContentsMargins(0, 0, 0, 0)
+            sl = QSlider(Qt.Horizontal)
+            sl.setRange(lo, hi)
+            sl.setValue(int(val))
+            txt = label(fmt(int(val)), "mono")
+            txt.setFixedWidth(46)
+            sl.valueChanged.connect(lambda x: (txt.setText(fmt(x)), fn(x), self._items_changed()))
+            hl.addWidget(sl, 1)
+            hl.addWidget(txt)
+            return box
+
+        def check(text, on, fn):
+            c = Toggle(bool(on))
+            c.toggled.connect(lambda x: (fn(x), self._items_changed()))
+            box = QWidget()
+            hl = QHBoxLayout(box)
+            hl.setContentsMargins(0, 0, 0, 0)
+            hl.addWidget(c)
+            hl.addStretch()
+            line(text, box)
+
+        def setter(key, k=1.0):
+            return lambda x: item.__setitem__(key, round(x * k, 4))
+
+        if kind == "music":
+            v.addWidget(Elided(Path(item["path"]).name, "faint"))
+            line("Volume", slider(0, 150, float(item.get("vol", 0.6)) * 100, setter("vol", 0.01), lambda x: f"{x} %"))
+            check("Fondu au début", item.get("fade_in"), lambda x: item.__setitem__("fade_in", x))
+            check("Fondu à la fin", item.get("fade_out"), lambda x: item.__setitem__("fade_out", x))
+            check("Baisser quand tu parles", item.get("duck"), lambda x: item.__setitem__("duck", x))
+            line("Son de la vidéo", slider(0, 200, self.project.voice * 100,
+                                           lambda x: setattr(self.project, "voice", round(x / 100, 3)), lambda x: f"{x} %"))
+            v.addLayout(g)
+            v.addWidget(label("Glisse la musique sur la timeline pour la déplacer, tire ses bords pour la raccourcir. "
+                              "Le son s'entend pendant la lecture.", "faint", wrap=True))
+        elif kind == "fx" and item["kind"] == "zoom":
+            line("Force", slider(110, 300, float(item["scale"]) * 100, setter("scale", 0.01), lambda x: f"×{x / 100:.1f}"))
+            line("Gauche ↔ droite", slider(0, 100, float(item["x"]) * 100, setter("x", 0.01), lambda x: f"{x} %"))
+            line("Haut ↕ bas", slider(0, 100, float(item["y"]) * 100, setter("y", 0.01), lambda x: f"{x} %"))
+            v.addLayout(g)
+            v.addWidget(label("Le zoom entre et sort en douceur. L'aperçu le montre tel qu'il sera exporté.", "faint",
+                              wrap=True))
+        elif kind == "fx" and item["kind"] == "speed":
+            seg = Segmented([(str(r), f"×{r:g}") for r in subs.SPEEDS], str(float(item["rate"])))
+            seg.changed.connect(lambda k: (item.__setitem__("rate", float(k)), self._items_changed()))
+            v.addWidget(seg)
+            v.addWidget(label("Ralenti (× 0,25 à 0,75) ou accéléré (× 1,5 à 3). Le son suit, sans voix de robot. "
+                              "Les sous-titres se recalent tout seuls.", "faint", wrap=True))
+        elif kind == "fx":
+            sel = Select([(n, k) for k, (n, _f) in subs.LOOKS.items()], item.get("look", "bw"), 200)
+            sel.currentIndexChanged.connect(lambda _i: (item.__setitem__("look", sel.currentData()), self._items_changed()))
+            line("Effet", sel)
+            v.addLayout(g)
+            v.addWidget(label("Noir et blanc, chaud, froid, sombre et clair se voient dans l'aperçu ; les autres à "
+                              "l'export.", "faint", wrap=True))
+        else:                                       # texte libre
+            ed = QLineEdit(str(item.get("text", "")))
+            ed.setPlaceholderText("Ton texte")
+            ed.textChanged.connect(lambda x: (item.__setitem__("text", x), self._items_changed()))
+            v.addWidget(ed)
+            line("Taille", slider(30, 300, float(item.get("size", 1.0)) * 100, setter("size", 0.01), lambda x: f"{x} %"))
+            line("Gauche ↔ droite", slider(0, 100, float(item.get("x", 0.5)) * 100, setter("x", 0.01), lambda x: f"{x} %"))
+            line("Haut ↕ bas", slider(0, 100, float(item.get("y", 0.2)) * 100, setter("y", 0.01), lambda x: f"{x} %"))
+            fonts = Select([(f["label"], k if k != "montserrat" else "") for k, f in subs.FONT_SET.items()],
+                           item.get("font", ""), 200)
+            fonts.currentIndexChanged.connect(lambda _i: (item.__setitem__("font", fonts.currentData()),
+                                                          self._items_changed()))
+            line("Police", fonts)
+            chips = QWidget()
+            cl = QHBoxLayout(chips)
+            cl.setContentsMargins(0, 0, 0, 0)
+            cl.setSpacing(4)
+            for c in ("#FFFFFF", "#111111", "#FFE600", "#F2542D", "#22C55E", "#38BDF8", "#C084FC"):
+                chip = ColorChip(c, 22)
+                chip.set_color(c)
+                chip.clicked.connect(lambda _=False, c=c: (item.__setitem__("color", c), self._items_changed()))
+                cl.addWidget(chip)
+            cl.addStretch()
+            line("Couleur", chips)
+            check("Fond sombre", item.get("box"), lambda x: item.__setitem__("box", x))
+            v.addLayout(g)
+        v.addStretch()
+        rm = button("Supprimer", "secondary", compact=True, icon="trash")
+        rm.clicked.connect(lambda: self._delete_item(kind, i))
+        v.addWidget(rm)
+        from .glass import GlassButton
+        for b in w.findChildren(GlassButton):
+            b.setProperty("radius", 5)
+        return w
+
     # ---------- coupes automatiques (comme CapCut) ----------
     def cut_silences(self, then=None):
         """Cherche les blancs (sans internet) puis les enlève. then : suite à lancer après (Short en 1 clic)."""
@@ -1518,10 +1932,38 @@ class MontageWindow(QWidget):
                     else:
                         self.player.setPosition(int(b * 1000) + 1)
                     return
+        if playing:
+            r = self.project.rate_at(t)
+            if abs(self.player.playbackRate() - r) > 0.01:
+                self.player.setPlaybackRate(r)
+        self._sync_music(t, playing)
         self.preview.t = t
         self.preview.update()
         self.bar.set_pos(t, follow=playing)
         self._update_time()
+
+    def _sync_music(self, t, playing):
+        mp = getattr(self, "music_player", None)
+        if mp is None:
+            return
+        m, o = None, 0.0
+        if playing and self.project.music and self.bar.duration:
+            o = self.project.to_out(t, self.bar.duration)
+            m = next((x for x in self.project.music if x["at"] <= o < x["at"] + x["len"]), None)
+        if m is None:
+            if mp.playbackState() == QMediaPlayer.PlayingState:
+                mp.pause()
+            return
+        if self._music_src != m["path"]:
+            self._music_src = m["path"]
+            mp.setSource(QUrl.fromLocalFile(m["path"]))
+        self.music_out.setVolume(max(0.0, min(1.0, m.get("vol", 0.6))))
+        want = int((m.get("trim", 0.0) + o - m["at"]) * 1000)
+        if mp.playbackState() != QMediaPlayer.PlayingState:
+            mp.setPosition(want)
+            mp.play()
+        elif abs(mp.position() - want) > 300:
+            mp.setPosition(want)
 
     def _position(self, ms):
         self._tick(ms / 1000)
@@ -1536,6 +1978,7 @@ class MontageWindow(QWidget):
         self.audio.setMuted(False)
         if self.player.playbackState() == QMediaPlayer.PlayingState:
             self.player.pause()
+            self._sync_music(self.bar.pos, False)
             return
         if self.bar.pos >= self.bar.duration - 0.05:
             self.player.setPosition(0)
@@ -1564,7 +2007,7 @@ class MontageWindow(QWidget):
 
     def _update_keep(self):
         if self.bar.duration:
-            total = sum(b - a for a, b in self.project.keep(self.bar.duration))
+            total = self.project.out_len(self.bar.duration)
             self.keep_lbl.setText(f"Durée finale : {fmt_time(total, True)}")
 
     def _error(self, msg):
@@ -1588,7 +2031,8 @@ class MontageWindow(QWidget):
             self.preview.set_split(True)
         else:
             self.preview.set_tiktok(tiktok and ok)
-        self.export_btn.setText("Exporter pour TikTok" if tiktok else "Exporter")
+        self.export_btn.setText("Exporter pour TikTok" if tiktok else "Exporter pour YouTube" if key == "youtube"
+                                else "Exporter")
 
     # ---------- export ----------
     def save_srt(self):
@@ -1615,17 +2059,26 @@ class MontageWindow(QWidget):
             return
         if self.player is not None:
             self.player.pause()
-        keep = self.project.keep(self.bar.duration)
-        box = self.preview.box() if (self.preview.tiktok or self.preview.split_on) else None
+        pr = self.project
+        keep = pr.keep_ext(self.bar.duration)
+        if not self.preview.src_size:
+            self.preview.src_size = video_size(self.path) or None
+        if self.mode_key == "youtube":
+            box = "youtube"
+        else:
+            box = self.preview.box() if (self.preview.tiktok or self.preview.split_on) else None
+        cues = bool(self.preview.show_subs and pr.words)
         ass, overlays = None, []
-        if self.preview.show_subs and self.project.words:
-            w, h = (1080, 1920) if box else (self.preview.src_size or (0, 0))
+        if cues or pr.texts:
+            w, h = (1920, 1080) if box == "youtube" else (1080, 1920) if box else (self.preview.src_size or (0, 0))
             if w and h:
-                ass = subs.to_ass(self.project, w, h, subs.qt_measure, keep)
-                for png, x, y, size, a, b in subs.emoji_items(self.project, w, h, subs.qt_measure):
-                    for pa, pb in subs.pieces(a, b, keep):
-                        overlays.append((png, x, y, size, pa, pb))
-        self.export = Export(self.path, keep, box, ass, subs.FONTS, overlays=overlays[:60])
+                ass = subs.to_ass(pr, w, h, subs.qt_measure, keep, with_cues=cues)
+                if cues:
+                    for png, x, y, size, a, b in subs.emoji_items(pr, w, h, subs.qt_measure):
+                        for pa, pb in subs.pieces(a, b, keep):
+                            overlays.append((png, x, y, size, pa, pb))
+        extra = dict(fx=pr.fx, trans=pr.trans, music=pr.music, voice=pr.voice, size=self.preview.src_size)
+        self.export = Export(self.path, keep, box, ass, subs.FONTS, overlays=overlays[:60], extra=extra)
         self.export.progress.connect(lambda v: self.progress.set_value(v * 100))
         self.export.done.connect(self._done)
         self.export.failed.connect(lambda m: self._export_end(f"Échec : {m}"))
@@ -1663,4 +2116,5 @@ class MontageWindow(QWidget):
         if self.player is not None:
             self.player.stop()
             self.player.setSource(QUrl())
+            self.music_player.stop()
         super().closeEvent(e)
