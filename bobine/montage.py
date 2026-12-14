@@ -67,6 +67,67 @@ def wave_peaks(path, rate=WAVE_RATE):
     return np.clip(pk * 255 // top, 0, 255).astype(np.uint8)
 
 
+def find_rect(frames, thr=18):
+    """Cadre fixe (bords nets présents sur presque toutes les images) au format d'une webcam : (x, y, l, h) en
+    fractions de l'image, ou None. frames : images en gris (H, W) uint8."""
+    import numpy as np
+    H, W = frames[0].shape
+    hp = np.zeros((H - 1, W)); vp = np.zeros((H, W - 1))
+    for f in frames:
+        f = f.astype(np.int16)
+        hp += np.abs(np.diff(f, axis=0)) > thr
+        vp += np.abs(np.diff(f, axis=1)) > thr
+    n = len(frames)
+    hp = (hp >= n * 0.6).astype(np.int32); vp = (vp >= n * 0.6).astype(np.int32)
+    hp = np.maximum(hp[:-1], hp[1:]); vp = np.maximum(vp[:, :-1], vp[:, 1:])      # trait sur 2 px
+    hc = np.concatenate([np.zeros((hp.shape[0], 1), np.int32), hp.cumsum(1)], 1)   # sommes par ligne
+    vc = np.concatenate([np.zeros((1, vp.shape[1]), np.int32), vp.cumsum(0)], 0)   # sommes par colonne
+    rows = np.argsort(-hp.sum(1))[:30]; cols = np.argsort(-vp.sum(0))[:30]
+    rows.sort(); cols.sort()
+    best, best_score = None, 0.0
+    for i, y0 in enumerate(rows):
+        for y1 in rows[i + 1:]:
+            h = y1 - y0
+            if h < H * 0.08 or h > H * 0.6:
+                continue
+            for j, x0 in enumerate(cols):
+                for x1 in cols[j + 1:]:
+                    w = x1 - x0
+                    if w < W * 0.08 or w > W * 0.6 or not 1.25 <= w / h <= 2.1:
+                        continue
+                    top = (hc[y0, x1] - hc[y0, x0]) / w
+                    bot = (hc[y1, x1] - hc[y1, x0]) / w
+                    lef = (vc[y1, x0] - vc[y0, x0]) / h
+                    rig = (vc[y1, x1] - vc[y0, x1]) / h
+                    score = round(min(top, bot, lef, rig), 1) + w * h / (W * H)   # bords nets d'abord, puis taille
+                    if min(top, bot, lef, rig) >= 0.6 and score > best_score:
+                        best, best_score = (x0, y0, w, h), score
+    if not best:
+        return None
+    x, y, w, h = best
+    return (round(float(x + 1) / W, 4), round(float(y + 1) / H, 4), round(float(w) / W, 4), round(float(h) / H, 4))
+
+def find_camera(path, duration, count=8):
+    """Place d'une caméra incrustée (par OBS ou autre) dans une vidéo, sans rien envoyer sur internet : on cherche
+    un cadre qui ne bouge pas sur plusieurs images. (x, y, l, h) en fractions, ou None."""
+    import numpy as np
+    ff = ffmpeg_path()
+    if not ff or duration <= 0:
+        return None
+    frames = []
+    for k in range(count):
+        t = duration * (k + 0.5) / count
+        try:
+            r = subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-ss", f"{t:.2f}", "-i", str(path),
+                                "-frames:v", "1", "-vf", "scale=320:180", "-pix_fmt", "gray", "-f", "rawvideo", "-"],
+                               capture_output=True, timeout=60, creationflags=NO_WINDOW)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if len(r.stdout) == 320 * 180:
+            frames.append(np.frombuffer(r.stdout, dtype=np.uint8).reshape(180, 320))
+    return find_rect(frames) if len(frames) >= 3 else None
+
+
 def silences(path, noise_db=-35, min_len=0.6):
     """Moments où l'on n'entend presque rien (silencedetect de ffmpeg) : [(début, fin)] en secondes.
     Sert à « Enlever les blancs », comme CapCut. Rien n'est envoyé sur internet."""

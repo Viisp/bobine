@@ -258,7 +258,6 @@ class HistoryPage(QWidget):
     """Page d'accueil de Bobine (comme une page de présentation) : monter une vidéo d'abord, puis tes vidéos."""
     record_requested = Signal()
     montage_requested = Signal(str)
-    short_requested = Signal(str)       # « Short en 1 clic » sur une vidéo choisie
     last_requested = Signal()
 
     def __init__(self, cfg):
@@ -282,7 +281,6 @@ class HistoryPage(QWidget):
         tiles = QHBoxLayout()
         tiles.setSpacing(12)
         for icon, title, desc, fn in (
-                ("phone", "Short en 1 clic", "Choisis une vidéo : blancs enlevés, vertical, sous-titres.", self._short),
                 ("retry", "Reprendre", "Rouvre ta dernière vidéo là où tu l'as laissée.", self.last_requested.emit),
                 ("record", "Filmer l'écran", "Un écran, une fenêtre ou une zone, avec ta caméra.", self.record_requested.emit)):
             t = Tile(icon, title, desc)
@@ -300,11 +298,6 @@ class HistoryPage(QWidget):
         path = pick_video(self, self.cfg["folder"])
         if path:
             self.montage_requested.emit(path)
-
-    def _short(self):
-        path = pick_video(self, self.cfg["folder"])
-        if path:
-            self.short_requested.emit(path)
 
     def set_hotkey_text(self, text):
         self.hotkey_text = text

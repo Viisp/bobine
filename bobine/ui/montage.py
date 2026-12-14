@@ -14,12 +14,12 @@ try:                                                  # lecteur de Qt (image + s
 except ImportError:
     QMediaPlayer = None
 from PySide6.QtWidgets import (QAbstractItemView, QStyledItemDelegate, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QListWidget,
-                               QListWidgetItem, QPushButton, QScrollArea, QSlider, QSpinBox, QStackedWidget,
+                               QListWidgetItem, QPushButton, QScrollArea, QScrollBar, QSlider, QSpinBox, QStackedWidget,
                                QVBoxLayout, QWidget)
 
 from .. import subs, system
 from ..config import ASSETS, log
-from ..montage import SPLIT_BORDER, WAVE_RATE, Export, wave_peaks, crop_box, region_box, silences, split_heights, video_size
+from ..montage import SPLIT_BORDER, WAVE_RATE, Export, find_camera, wave_peaks, crop_box, region_box, silences, split_heights, video_size
 from ..recorder import media_duration, video_frame
 from . import icons
 from .theme import C
@@ -558,10 +558,11 @@ class Timeline(QWidget):
     RULER, TRACK_V, TRACK_S, GAP, PAD = 18, 34, 34, 6, 8
     TRACK_E, TRACK_T, TRACK_M = 22, 22, 30
     waves_ready = Signal()
+    view_changed = Signal()            # partie visible changée (zoom, défilement)
 
     def __init__(self):
         super().__init__()
-        self.setFixedHeight(self.RULER + self.TRACK_V + self.TRACK_E + self.TRACK_S + self.TRACK_T + self.TRACK_M
+        self.setMinimumHeight(self.RULER + self.TRACK_V + self.TRACK_E + self.TRACK_S + self.TRACK_T + self.TRACK_M
                             + 5 * self.GAP + 6)
         self.sel_item = ("", -1)
         self.setMouseTracking(True)
@@ -610,11 +611,13 @@ class Timeline(QWidget):
         self.duration = max(0.0, d)
         self.view0, self.view_len = 0.0, min(self.duration, 60.0) or self.duration
         self.update()
+        self.view_changed.emit()
 
     def set_pos(self, t, follow=False):
         self.pos = t
         if follow and self.view_len and not (self.view0 <= t <= self.view0 + self.view_len):
             self.view0 = min(max(0.0, t - self.view_len * 0.1), max(0.0, self.duration - self.view_len))
+            self.view_changed.emit()
         self.update()
 
     # coordonnées
@@ -907,6 +910,11 @@ class Timeline(QWidget):
             self.view0 -= d * self.view_len * 0.15
         self.view0 = min(max(0.0, self.view0), max(0.0, self.duration - self.view_len))
         self.update()
+        self.view_changed.emit()
+
+    def scroll_to(self, t0):
+        self.view0 = min(max(0.0, t0), max(0.0, self.duration - self.view_len))
+        self.update()
 
 
 # ====================================================================== petits réglages du panneau Texte
@@ -1052,10 +1060,6 @@ class MontageWindow(QWidget):
         other.setToolTip("Monter une autre vidéo de ton PC")
         other.clicked.connect(self._open_other)
         head.addWidget(other)
-        self.short_btn = button("Short en 1 clic", "secondary", compact=True, icon="phone")
-        self.short_btn.setToolTip("Enlève les blancs, passe en vertical et écrit les sous-titres, d'un coup")
-        self.short_btn.clicked.connect(lambda: self.make_short())
-        head.addWidget(self.short_btn)
         self.mode = Segmented([("full", "Original"), ("tiktok", "TikTok 9:16"), ("split", "Caméra + jeu"),
                                ("youtube", "YouTube 16:9")], "full")
         self.mode.setToolTip("Caméra + jeu : vidéo verticale avec ta caméra en haut (avec contour) et le jeu en bas")
@@ -1131,7 +1135,20 @@ class MontageWindow(QWidget):
         self.bar.cuts_changed.connect(self._cuts_changed)
         self.bar.item_selected.connect(self._item_selected)
         self.bar.items_changed.connect(self._items_changed)
-        lay.addWidget(self.bar)
+        self.bar_scroll = QScrollArea()                 # barre sur le côté quand la fenêtre est basse
+        self.bar_scroll.setWidget(self.bar)
+        self.bar_scroll.setWidgetResizable(True)
+        self.bar_scroll.setFrameShape(QFrame.NoFrame)
+        self.bar_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.bar_scroll.setMinimumHeight(110)
+        self.bar_scroll.setMaximumHeight(self.bar.minimumHeight() + 2)
+        self.bar_scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
+        lay.addWidget(self.bar_scroll, 1)
+        self.hscroll = QScrollBar(Qt.Horizontal)       # barre du bas : défiler dans la timeline
+        self.hscroll.valueChanged.connect(lambda v: self.bar.scroll_to(v / 1000))
+        self.bar.view_changed.connect(self._sync_hscroll)
+        lay.addWidget(self.hscroll)
+        self._sync_hscroll()
 
         foot = QHBoxLayout()
         foot.setSpacing(10)
@@ -1678,7 +1695,7 @@ class MontageWindow(QWidget):
             sc.deleteLater()
         self._keys = []
         acts = {"m_play": self.toggle_play, "m_split": self.split_here, "m_remove": self.toggle_segment,
-                "m_silences": lambda: self.cut_silences(), "m_short": lambda: self.make_short(),
+                "m_silences": lambda: self.cut_silences(),
                 "m_back": lambda: self._seek(max(0.0, self.bar.pos - 5)),
                 "m_fwd": lambda: self._seek(min(self.bar.duration, self.bar.pos + 5)), "m_export": self.start_export}
         for key, fn in acts.items():
@@ -1909,7 +1926,7 @@ class MontageWindow(QWidget):
 
     # ---------- coupes automatiques (comme CapCut) ----------
     def cut_silences(self, then=None):
-        """Cherche les blancs (sans internet) puis les enlève. then : suite à lancer après (Short en 1 clic)."""
+        """Cherche les blancs (sans internet) puis les enlève. then : suite à lancer après."""
         if not self.bar.duration or getattr(self, "_silence_job", None):
             return
         self.silence_btn.setEnabled(False)
@@ -1937,19 +1954,6 @@ class MontageWindow(QWidget):
         if then:
             then()
 
-    def make_short(self, tries=0):
-        """Short en 1 clic : blancs enlevés, format vertical (Caméra + jeu si une caméra a été filmée), sous-titres."""
-        if not self.bar.duration:                    # vidéo pas encore chargée : on attend un peu
-            if tries < 20:
-                QTimer.singleShot(500, lambda: self.make_short(tries + 1))
-            return
-        def rest():
-            key = "split" if Path(self.path).with_suffix(".camera.json").exists() else "tiktok"
-            self.mode.set_value(key)
-            self._mode_changed(key)
-            if not self.project.words and self.transcriber is None:
-                self.generate()
-        self.cut_silences(then=rest)
 
     # ---------- lecture ----------
     def _duration(self, ms):
@@ -2051,6 +2055,16 @@ class MontageWindow(QWidget):
         if not img.isNull():
             self.preview.set_frame(img)
 
+    def _sync_hscroll(self):
+        b, sb = self.bar, self.hscroll
+        sb.blockSignals(True)
+        sb.setRange(0, int(max(0.0, b.duration - b.view_len) * 1000))
+        sb.setPageStep(max(1, int(b.view_len * 1000)))
+        sb.setSingleStep(max(1, int(b.view_len * 50)))
+        sb.setValue(int(b.view0 * 1000))
+        sb.blockSignals(False)
+        sb.setVisible(b.duration > 0)
+
     def _update_time(self):
         self.time_lbl.setText(f"{fmt_time(self.bar.pos)} / {fmt_time(self.bar.duration)}")
 
@@ -2076,14 +2090,32 @@ class MontageWindow(QWidget):
                     fr = json.loads(Path(self.path).with_suffix(".camera.json").read_text(encoding="utf-8")).get("cam")
                 except (OSError, ValueError):
                     fr = None
-                self.preview.set_camera_hint(fr)
-                if not fr:
-                    self.status.setText("Pas de caméra notée pour cette vidéo : glisse le cadre du haut sur ta caméra.")
+                if fr:
+                    self.preview.set_camera_hint(fr)
+                else:
+                    self._find_camera()
             self.preview.set_split(True)
         else:
             self.preview.set_tiktok(tiktok and ok)
         self.export_btn.setText("Exporter pour TikTok" if tiktok else "Exporter pour YouTube" if key == "youtube"
                                 else "Exporter")
+
+    def _find_camera(self):
+        """Pas de place notée (vidéo d'OBS…) : on cherche la caméra dans l'image, en arrière-plan."""
+        self.status.setText("Je cherche ta caméra dans la vidéo…")
+        job = _Job(self)
+        self._cam_job = job
+        dur = self.bar.duration or (media_duration(self.path) or 0)
+
+        def found(fr):
+            if fr:
+                self.preview.set_camera_hint(fr)
+                self.preview.update()
+                self.status.setText("Caméra trouvée. Tu peux encore déplacer le cadre du haut.")
+            else:
+                self.status.setText("Caméra pas trouvée : glisse le cadre du haut sur ta caméra.")
+        job.done.connect(found)
+        threading.Thread(target=lambda: job.done.emit(find_camera(self.path, dur)), daemon=True).start()
 
     # ---------- export ----------
     def save_srt(self):

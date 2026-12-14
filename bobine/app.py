@@ -479,7 +479,7 @@ def run():
             log(f"place de la caméra non notée : {e}")
 
     # ---------- mini montage ----------
-    def open_montage(path, short=False):
+    def open_montage(path):
         from .ui.montage import MontageWindow       # QtMultimedia chargé seulement quand on s'en sert
         ed = montages.get(path)
         if ed is None:
@@ -491,8 +491,6 @@ def run():
             ed.show()
         ed.raise_()
         ed.activateWindow()
-        if short:                                    # « Short en 1 clic » de l'accueil : une fois la vidéo chargée
-            QTimer.singleShot(300, ed.make_short)
 
     def on_rec_stopped(path, seconds):
         if state.pop("discard", False):
@@ -665,7 +663,6 @@ def run():
     win.hidden_to_tray.connect(on_hidden_to_tray)
     win.history.record_requested.connect(toggle_recording)
     win.history.montage_requested.connect(open_montage)
-    win.history.short_requested.connect(lambda p: open_montage(p, short=True))
     win.history.last_requested.connect(open_last_video)
     win.record.start_requested.connect(toggle_recording)
     win.settings.key_changed.connect(on_key_chosen)
