@@ -20,9 +20,6 @@ DEFAULTS = {
     "config_version": 3,
     "color": "#f2542d",
     "width": 4,
-    "rec_hotkey_vk": 0x2D,      # Maj + Insert : enregistrer l'écran
-    "rec_hotkey_mods": 0x4,
-    "rec_hotkey_label": "Shift + Insert",
     "rec_target": "zone",       # screen | all | zone
     "rec_screen": 0,
     "rec_window_exe": "",       # « Une fenêtre » : programme choisi (ex. RobRun.exe), retrouvé à chaque film
@@ -44,9 +41,7 @@ DEFAULTS = {
     "rec_open_montage": True,   # après un enregistrement, ouvrir la fenêtre « Couper la vidéo »
     "replay_on": False,         # replay : garder en continu les dernières secondes de l'écran
     "replay_seconds": 30,
-    "replay_hotkey_vk": 0x7A,   # F11 : enregistrer le replay (choix de Tom)
-    "replay_hotkey_mods": 0,
-    "replay_hotkey_label": "F11",
+    "keys": {},                 # raccourcis choisis {action: {vk, mods, seq, label}} ; voir shortcuts.py (rien par défaut)
     "folds": {},
     "tabs": {},                 # onglet ouvert de chaque page de réglages                # sections des réglages ouvertes / fermées
     "cam_device": "",           # caméra (webcam) affichée à l'écran, vide = la première trouvée
@@ -56,9 +51,6 @@ DEFAULTS = {
     "cam_square": False,        # caméra en carré (sinon dans son format, 16:9 en général)
     "rec_output_gains": {},     # mélangeur : volume de chaque sortie son {nom ("" = par défaut): gain}
     "rec_mutes": {},            # mélangeur : sources coupées {"@mic" ou nom de sortie: True}
-    "preview_hotkey_vk": 0x75,  # F6 : montrer / cacher l'aperçu
-    "preview_hotkey_mods": 0,
-    "preview_hotkey_label": "F6",
     "cam_delay": 0,             # décalage caméra / voix en ms (positif : caméra retardée), comme OBS            # caméra affichée : gardée d'un lancement à l'autre
     "rec_preview": True,        # pendant l'enregistrement : fenêtre d'aperçu (image, chrono, micro)
     "preview_geom": [],         # place et taille de la fenêtre d'aperçu [x, y, l, h]
@@ -74,9 +66,10 @@ class Config:
             saved = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             saved = self._from_cadre()
+        if "keys" not in saved:                        # raccourcis déjà choisis avant la page Raccourcis : gardés
+            from .shortcuts import from_old
+            saved["keys"] = from_old(saved)
         self.data = {**DEFAULTS, **saved}
-        if self.data.get("replay_hotkey_label") == "Shift + F10":     # ancien raccourci par défaut (1.2.38) : F11
-            self.data.update(replay_hotkey_vk=0x7A, replay_hotkey_mods=0, replay_hotkey_label="F11")
         # réglés une fois pour toutes (page Enregistrer simplifiée, 10 déc. 2026) : plus de choix dans l'app
         self.data.update(rec_codec="h264", rec_audio_kbps=160, rec_hint="dot", rec_sounds=True)
 
@@ -87,8 +80,10 @@ class Config:
             old = json.loads((CADRE_DATA / "config.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
+        from .shortcuts import from_old
         keep = {k: v for k, v in old.items() if k in DEFAULTS and k not in ("folder", "folds", "tabs", "tray_hint_shown",
-                                                                            "config_version")}
+                                                                            "config_version", "keys")}
+        keep["keys"] = from_old(old)
         keep["config_version"] = 3
         if keep:
             log(f"réglages repris de Cadre : {len(keep)}")

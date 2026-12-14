@@ -16,6 +16,7 @@ from . import autoupdate, system
 from .config import ASSETS, DATA, ROOT, Config, log
 from .history import new_path
 from .hotkey import Hotkey, label_for
+from . import shortcuts
 from . import sounds
 from .hotkey import refusal_reason
 from .replay import Replay
@@ -30,9 +31,7 @@ from .ui.window import MainWindow
 from .version import VERSION
 
 SERVER_NAME = "Bobine-single-instance"
-REC_HOTKEY_ID = 0xCAD2
-REPLAY_HOTKEY_ID = 0xCAD3
-PREVIEW_HOTKEY_ID = 0xCAD4
+HOTKEY_BASE_ID = 0xCB10              # un identifiant Windows par action (voir shortcuts.py)
 
 
 class _Encoder(QObject):
@@ -86,8 +85,15 @@ def run():
     rec_ui = {"frame": None, "bar": None, "live": None, "region": None, "box": None}
     montages = {}
 
+    def key_text(action):
+        return shortcuts.label(cfg, action)
+
+    def with_key(text, action):
+        k = key_text(action)
+        return f"{text}  ({k})" if k else text
+
     def rec_hotkey_text():
-        return label_for(cfg["rec_hotkey_vk"], cfg["rec_hotkey_mods"], cfg["rec_hotkey_label"])
+        return key_text("rec")
 
     def show_window():
         if win.isMinimized():
@@ -292,7 +298,7 @@ def run():
         QTimer.singleShot(400, cam_feed_sync)            # la webcam revient dans l'aperçu une fois libérée par ffmpeg
         rec_ui["frame"] = rec_ui["bar"] = rec_ui["box"] = None
         include_in_capture(win)
-        rec_act.setText(f"Enregistrer l'écran  ({rec_hotkey_text()})")
+        rec_act.setText(with_key("Enregistrer l'écran", "rec"))
         tray.setToolTip("Bobine")
         if state["rec_restore"]:
             state["rec_restore"] = False
@@ -302,7 +308,7 @@ def run():
 
     # ---------- replay ----------
     def replay_text():
-        return label_for(cfg["replay_hotkey_vk"], cfg["replay_hotkey_mods"], cfg["replay_hotkey_label"])
+        return key_text("replay")
 
     def start_replay():
         if not cfg["replay_on"] or replay.active or recorder.active:
@@ -323,7 +329,7 @@ def run():
             start_replay()
         else:
             replay.stop()
-        replay_act.setText(f"Enregistrer le replay  ({replay_text()})")
+        replay_act.setText(with_key("Enregistrer le replay", "replay"))
 
     def save_replay():
         if recorder.active and recorder.t0:             # pendant un film : ses dernières secondes, le film continue
@@ -473,11 +479,11 @@ def run():
             log(f"place de la caméra non notée : {e}")
 
     # ---------- mini montage ----------
-    def open_montage(path):
+    def open_montage(path, short=False):
         from .ui.montage import MontageWindow       # QtMultimedia chargé seulement quand on s'en sert
         ed = montages.get(path)
         if ed is None:
-            ed = MontageWindow(path)
+            ed = MontageWindow(path, cfg)
             montages[path] = ed
             ed.destroyed.connect(lambda: montages.pop(path, None))
             ed.exported.connect(lambda _p: win.history.refresh() if win.isVisible() else None)
@@ -485,6 +491,8 @@ def run():
             ed.show()
         ed.raise_()
         ed.activateWindow()
+        if short:                                    # « Short en 1 clic » de l'accueil : une fois la vidéo chargée
+            QTimer.singleShot(300, ed.make_short)
 
     def on_rec_stopped(path, seconds):
         if state.pop("discard", False):
@@ -513,42 +521,45 @@ def run():
     recorder.stopped.connect(on_rec_stopped)
     recorder.failed.connect(on_rec_failed)
 
-    # ---------- raccourcis globaux ----------
-    rec_hotkey = Hotkey(app, lambda: QTimer.singleShot(0, toggle_recording), REC_HOTKEY_ID)
-    replay_hotkey = Hotkey(app, lambda: QTimer.singleShot(0, save_replay), REPLAY_HOTKEY_ID)
-    preview_hotkey = Hotkey(app, lambda: QTimer.singleShot(0, toggle_studio), PREVIEW_HOTKEY_ID)
+    # ---------- raccourcis globaux (tous réglables, aucun par défaut) ----------
+    def toggle_mic():
+        """Coupe ou remet le micro, comme le bouton du mélangeur (enregistrement en cours compris)."""
+        st = state.get("studio")
+        if st is not None and st.toggle_mute("@mic"):
+            muted = bool(cfg["rec_mutes"].get("@mic"))
+        else:
+            mutes = dict(cfg["rec_mutes"])
+            muted = not mutes.get("@mic")
+            mutes["@mic"] = muted
+            cfg.set("rec_mutes", {k: v for k, v in mutes.items() if v})
+            if recorder.active:
+                recorder.set_mic_gain(0.0 if muted else float(cfg["rec_mic_gain"]))
+        notify("Micro coupé" if muted else "Micro remis", "", 1500)
+
+    def open_last_video():
+        from .history import is_video, list_entries
+        vids = [e for e in list_entries(cfg["folder"]) if is_video(e.path)]
+        if vids:
+            open_montage(vids[0].path)
+        else:
+            notify("Aucune vidéo", "Rien à monter pour l'instant", 2000)
+
+    def discard_if_active():
+        if recorder.active:
+            discard_recording()
+
+    def annotate_if_active():
+        if recorder.active:
+            toggle_annotation()
+
+    actions = {"rec": toggle_recording, "discard": discard_if_active, "annotate": annotate_if_active,
+               "replay": save_replay, "preview": toggle_studio, "camera": lambda: set_camera(not cfg["cam_on"]),
+               "mic_mute": toggle_mic, "show": show_window, "last_montage": open_last_video}
+    hotkeys = {key: Hotkey(app, lambda f=fn: QTimer.singleShot(0, f), HOTKEY_BASE_ID + n)
+               for n, (key, fn) in enumerate(actions.items())}
 
     def preview_text():
-        return label_for(cfg["preview_hotkey_vk"], cfg["preview_hotkey_mods"], cfg["preview_hotkey_label"])
-
-    def on_preview_hotkey_chosen(vk, mods):
-        text = label_for(vk, mods)
-        old = (cfg["preview_hotkey_vk"], cfg["preview_hotkey_mods"])
-        if register(preview_hotkey, vk, mods, quiet=True):
-            cfg.set("preview_hotkey_vk", vk)
-            cfg.set("preview_hotkey_mods", mods)
-            cfg.set("preview_hotkey_label", text)
-            win.settings.preview_hotkey_result(True, text)
-            studio_act.setText(f"Aperçu  ({text})")
-            if state.get("studio") is not None:
-                state["studio"].hint.setText(f"{text} : cacher / montrer l'aperçu")
-        else:
-            register(preview_hotkey, *old, quiet=True)
-            win.settings.preview_hotkey_result(False, text, refusal_reason(vk, mods))
-
-    def on_replay_hotkey_chosen(vk, mods):
-        text = label_for(vk, mods)
-        old = (cfg["replay_hotkey_vk"], cfg["replay_hotkey_mods"])
-        if register(replay_hotkey, vk, mods, quiet=True):
-            cfg.set("replay_hotkey_vk", vk)
-            cfg.set("replay_hotkey_mods", mods)
-            cfg.set("replay_hotkey_label", text)
-            win.settings.replay_hotkey_result(True, text)
-            win.record.set_replay_hotkey_text(text)
-            set_replay(cfg["replay_on"] and replay.active)
-        else:
-            register(replay_hotkey, *old, quiet=True)
-            win.settings.replay_hotkey_result(False, text, refusal_reason(vk, mods))
+        return key_text("preview")
 
     def register(hk, vk, mods, quiet=False):
         ok = hk.register(vk, mods)
@@ -557,18 +568,38 @@ def run():
                              QSystemTrayIcon.Warning, 5000)
         return ok
 
-    def on_rec_hotkey_chosen(vk, mods):
-        text = label_for(vk, mods)
-        old = (cfg["rec_hotkey_vk"], cfg["rec_hotkey_mods"])
-        if register(rec_hotkey, vk, mods, quiet=True):
-            cfg.set("rec_hotkey_vk", vk)
-            cfg.set("rec_hotkey_mods", mods)
-            cfg.set("rec_hotkey_label", text)
-            win.settings.rec_hotkey_result(True, text)
+    def on_key_chosen(action, vk, mods, seq):
+        """Réglages > Raccourcis : nouvelle touche pour une action (vk = 0 : effacer)."""
+        keys = dict(cfg["keys"])
+        if not vk:
+            keys[action] = None
+            if action in hotkeys:
+                hotkeys[action].unregister()
+            cfg.set("keys", keys)
+            win.settings.key_result(action, True, "")
             refresh_texts()
-        else:
-            register(rec_hotkey, *old, quiet=True)
-            win.settings.rec_hotkey_result(False, text, refusal_reason(vk, mods))
+            return
+        text = label_for(vk, mods)
+        if (mods, vk) in shortcuts.RESERVED:
+            win.settings.key_result(action, False, f"{text} est réservé (copier, coller, annuler…)")
+            return
+        other = shortcuts.owner(cfg, vk, mods, but=action)
+        if other:
+            win.settings.key_result(action, False, f"{text} sert déjà à « {shortcuts.NAMES[other]} »")
+            return
+        if action in hotkeys:
+            old = shortcuts.get(cfg, action)
+            if not register(hotkeys[action], vk, mods, quiet=True):
+                if old:
+                    register(hotkeys[action], old["vk"], old["mods"], quiet=True)
+                win.settings.key_result(action, False, refusal_reason(vk, mods))
+                return
+        keys[action] = {"vk": vk, "mods": mods, "seq": seq, "label": text}
+        cfg.set("keys", keys)
+        win.settings.key_result(action, True, text)
+        refresh_texts()
+        for ed in montages.values():
+            ed.apply_shortcuts()
 
     # ---------- fenêtre et zone de notification ----------
     menu = QMenu()
@@ -583,7 +614,13 @@ def run():
     def refresh_texts():
         win.set_hotkey_text(rec_hotkey_text())
         if not recorder.active:
-            rec_act.setText(f"Enregistrer l'écran  ({rec_hotkey_text()})")
+            rec_act.setText(with_key("Enregistrer l'écran", "rec"))
+        replay_act.setText(with_key("Enregistrer le replay", "replay"))
+        win.record.set_replay_hotkey_text(replay_text())
+        studio_act.setText(with_key("Aperçu", "preview"))
+        st = state.get("studio")
+        if st is not None:
+            st.hint.setText(f"{preview_text()} : cacher / montrer l'aperçu" if preview_text() else "")
 
     def on_second_launch():
         conn = server.nextPendingConnection()
@@ -594,8 +631,8 @@ def run():
     def on_hidden_to_tray():
         if not cfg["tray_hint_shown"]:
             cfg.set("tray_hint_shown", True)
-            tray.showMessage("Bobine reste active", f"{rec_hotkey_text()} : enregistrer l'écran.",
-                             QSystemTrayIcon.Information, 5000)
+            tray.showMessage("Bobine reste active", f"{rec_hotkey_text()} : enregistrer l'écran." if rec_hotkey_text()
+                             else "Les raccourcis se choisissent dans Réglages.", QSystemTrayIcon.Information, 5000)
 
     def boot_command():
         if getattr(sys, "frozen", False):
@@ -618,9 +655,8 @@ def run():
         if recorder.active:                              # laisse ffmpeg terminer proprement le fichier
             recorder.stop()
             recorder.wait()
-        rec_hotkey.unregister()
-        replay_hotkey.unregister()
-        preview_hotkey.unregister()
+        for hk in hotkeys.values():
+            hk.unregister()
         replay.stop()
         tray.hide()
         app.quit()
@@ -629,8 +665,10 @@ def run():
     win.hidden_to_tray.connect(on_hidden_to_tray)
     win.history.record_requested.connect(toggle_recording)
     win.history.montage_requested.connect(open_montage)
+    win.history.short_requested.connect(lambda p: open_montage(p, short=True))
+    win.history.last_requested.connect(open_last_video)
     win.record.start_requested.connect(toggle_recording)
-    win.settings.rec_hotkey_changed.connect(on_rec_hotkey_chosen)
+    win.settings.key_changed.connect(on_key_chosen)
     win.settings.autostart_changed.connect(set_boot)
     rec_act.triggered.connect(toggle_recording)
     open_act.triggered.connect(show_window)
@@ -639,10 +677,8 @@ def run():
     win.record.camera_toggled.connect(set_camera)
     replay_act.triggered.connect(save_replay)
     win.record.replay_toggled.connect(set_replay)
-    win.settings.replay_hotkey_changed.connect(on_replay_hotkey_chosen)
     studio_act.triggered.connect(toggle_studio)
     win.record.studio_requested.connect(open_studio)
-    win.settings.preview_hotkey_changed.connect(on_preview_hotkey_chosen)
     for a in (rec_act, replay_act, studio_act, cam_act, open_act):
         menu.addAction(a)
     menu.addSeparator()
@@ -684,17 +720,14 @@ def run():
     load_mics(retries=6)
 
     refresh_texts()
-    rec_registered = register(rec_hotkey, cfg["rec_hotkey_vk"], cfg["rec_hotkey_mods"])
-    log(f"raccourci vidéo {rec_hotkey_text()} : {'enregistré' if rec_registered else 'REFUSÉ (déjà utilisé ?)'}")
-    if not rec_registered:
-        win.settings.rec_hotkey_result(False, rec_hotkey_text())
-    if not register(replay_hotkey, cfg["replay_hotkey_vk"], cfg["replay_hotkey_mods"], quiet=True):
-        win.settings.replay_hotkey_result(False, replay_text())
-    replay_act.setText(f"Enregistrer le replay  ({replay_text()})")
+    for key, hk in hotkeys.items():
+        k = shortcuts.get(cfg, key)
+        if k:
+            ok = register(hk, k["vk"], k["mods"], quiet=True)
+            log(f"raccourci « {shortcuts.NAMES[key]} » {k['label']} : {'enregistré' if ok else 'REFUSÉ (déjà utilisé ?)'}")
+            if not ok:
+                win.settings.key_result(key, False, refusal_reason(k["vk"], k["mods"]))
     QTimer.singleShot(6000, start_replay)
-    if not register(preview_hotkey, cfg["preview_hotkey_vk"], cfg["preview_hotkey_mods"], quiet=True):
-        win.settings.preview_hotkey_result(False, preview_text())
-    studio_act.setText(f"Aperçu  ({preview_text()})")
     # caméra gardée d'un lancement à l'autre : elle reste dans la vidéo, sans ouvrir l'aperçu au démarrage
     cam_act.blockSignals(True)
     cam_act.setChecked(cfg["cam_on"])

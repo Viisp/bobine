@@ -805,9 +805,10 @@ class MontageWindow(QWidget):
     exported = Signal(str)
     open_requested = Signal(str)      # « Ouvrir une autre vidéo »
 
-    def __init__(self, path):
+    def __init__(self, path, cfg=None):
         super().__init__(None, Qt.Window)
         self.path = path
+        self.cfg = cfg
         self.export = None
         self.transcriber = None
         self.last = None
@@ -835,7 +836,7 @@ class MontageWindow(QWidget):
         head.addWidget(other)
         self.short_btn = button("Short en 1 clic", "secondary", compact=True, icon="phone")
         self.short_btn.setToolTip("Enlève les blancs, passe en vertical et écrit les sous-titres, d'un coup")
-        self.short_btn.clicked.connect(self.make_short)
+        self.short_btn.clicked.connect(lambda: self.make_short())
         head.addWidget(self.short_btn)
         self.mode = Segmented([("full", "Original"), ("tiktok", "TikTok 9:16"), ("split", "Caméra + jeu")], "full")
         self.mode.setToolTip("Caméra + jeu : vidéo verticale avec ta caméra en haut (avec contour) et le jeu en bas")
@@ -915,10 +916,9 @@ class MontageWindow(QWidget):
         QShortcut(QKeySequence.Undo, self, self.undo)
         QShortcut(QKeySequence("Ctrl+Y"), self, self.redo)
         QShortcut(QKeySequence("Ctrl+Shift+Z"), self, self.redo)
-        QShortcut(QKeySequence(Qt.Key_Space), self, self.toggle_play)
-        QShortcut(QKeySequence(Qt.Key_S), self, self.split_here)
-        QShortcut(QKeySequence(Qt.Key_Delete), self, self.toggle_segment)
         QShortcut(QKeySequence(Qt.Key_Escape), self, self.close)
+        self._keys = []
+        self.apply_shortcuts()
 
         self.player = None
         if QMediaPlayer is not None:
@@ -1420,6 +1420,23 @@ class MontageWindow(QWidget):
         self._update_keep()
         self._touched()
 
+    def apply_shortcuts(self):
+        """Raccourcis du Montage choisis dans Réglages (S, Espace et Suppr d'office ; voir shortcuts.py)."""
+        from .. import shortcuts
+        for sc in self._keys:
+            sc.setEnabled(False)
+            sc.deleteLater()
+        self._keys = []
+        acts = {"m_play": self.toggle_play, "m_split": self.split_here, "m_remove": self.toggle_segment,
+                "m_silences": lambda: self.cut_silences(), "m_short": lambda: self.make_short(),
+                "m_back": lambda: self._seek(max(0.0, self.bar.pos - 5)),
+                "m_fwd": lambda: self._seek(min(self.bar.duration, self.bar.pos + 5)), "m_export": self.start_export}
+        for key, fn in acts.items():
+            k = shortcuts.get(self.cfg, key) if self.cfg is not None else shortcuts.DEFAULTS.get(key)
+            seq = (k or {}).get("seq") or ""
+            if seq:
+                self._keys.append(QShortcut(QKeySequence(seq), self, fn))
+
     def _cuts_changed(self):
         self._seg_selected()
         self.bar.update()
@@ -1457,8 +1474,12 @@ class MontageWindow(QWidget):
         if then:
             then()
 
-    def make_short(self):
+    def make_short(self, tries=0):
         """Short en 1 clic : blancs enlevés, format vertical (Caméra + jeu si une caméra a été filmée), sous-titres."""
+        if not self.bar.duration:                    # vidéo pas encore chargée : on attend un peu
+            if tries < 20:
+                QTimer.singleShot(500, lambda: self.make_short(tries + 1))
+            return
         def rest():
             key = "split" if Path(self.path).with_suffix(".camera.json").exists() else "tiktok"
             self.mode.set_value(key)

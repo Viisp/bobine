@@ -716,6 +716,14 @@ class PreviewWindow(QWidget):
         return [self.mix_box.itemAt(i).widget() for i in range(self.mix_box.count())
                 if isinstance(self.mix_box.itemAt(i).widget(), Channel)]
 
+    def toggle_mute(self, key):
+        """Raccourci « Couper / remettre le micro » : comme un clic sur le bouton muet. False si la source n'est pas là."""
+        ch = next((c for c in self._channels() if c.key == key), None)
+        if ch is None:
+            return False
+        ch.mute.setChecked(not ch.muted)
+        return True
+
     # ---------- réglages en direct
     def _gain(self, key, effective):
         ch = next(c for c in self._channels() if c.key == key)

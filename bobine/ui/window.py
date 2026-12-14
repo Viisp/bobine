@@ -58,7 +58,7 @@ class MainWindow(QMainWindow):
         self.history = HistoryPage(cfg)
         self.record = RecordPage(cfg)
         self.settings = SettingsPage(cfg)
-        pages = [("Historique", "clock", self.history), ("Enregistrer", "record", self.record), ("Réglages", "sliders", self.settings)]
+        pages = [("Montage", "scissors", self.history), ("Enregistrer", "record", self.record), ("Réglages", "sliders", self.settings)]
         self.group = QButtonGroup(self)
         self.group.setExclusive(True)
         for i, (text, ic, pg) in enumerate(pages):
@@ -82,7 +82,7 @@ class MainWindow(QMainWindow):
         install_palette(self)
 
     def set_hotkey_text(self, rec_text):
-        self.footer.setText(f"Enregistrer : {rec_text}")
+        self.footer.setText(f"Enregistrer : {rec_text}" if rec_text else "")
         self.history.set_hotkey_text(rec_text)
         self.record.set_hotkey_text(rec_text)
 
