@@ -179,7 +179,7 @@ class Project:
     # ---------- son : musiques ajoutées, placées dans le temps de la vidéo finale (comme CapCut) ----------
     def add_music(self, path, at, length, file_len):
         m = {"path": str(path), "at": round(max(0.0, at), 3), "trim": 0.0, "len": round(max(0.5, length), 3),
-             "file_len": round(file_len, 3), "vol": 0.6, "fade_in": True, "fade_out": True, "duck": True}
+             "file_len": round(file_len, 3), "vol": 0.6, "fade_in": True, "fade_out": True, "duck": False}
         self.music.append(m)
         return m
 

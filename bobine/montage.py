@@ -43,6 +43,30 @@ def has_audio(path):
     return bool(re.search(r"Stream #.*Audio:", probe(path)))
 
 
+WAVE_RATE = 50          # points par seconde pour dessiner l'onde du son
+
+
+def wave_peaks(path, rate=WAVE_RATE):
+    """Onde du son pour la timeline : un niveau 0..1 tous les 1/rate s (numpy uint8 0..255), ou None."""
+    import numpy as np
+    ff = ffmpeg_path()
+    if not ff or not has_audio(path):
+        return None
+    try:
+        r = subprocess.run([ff, "-hide_banner", "-nostats", "-loglevel", "error", "-i", str(path), "-vn", "-sn", "-dn",
+                            "-map", "0:a:0", "-ac", "1", "-ar", str(rate * 40), "-f", "s16le", "-"],
+                           capture_output=True, timeout=1800, creationflags=NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    a = np.frombuffer(r.stdout[: len(r.stdout) // 2 * 2], dtype="<i2")
+    n = len(a) // 40
+    if not n:
+        return None
+    pk = np.abs(a[: n * 40].astype(np.int32)).reshape(n, 40).max(axis=1)
+    top = max(1, int(np.percentile(pk, 99.5)))
+    return np.clip(pk * 255 // top, 0, 255).astype(np.uint8)
+
+
 def silences(path, noise_db=-35, min_len=0.6):
     """Moments où l'on n'entend presque rien (silencedetect de ffmpeg) : [(début, fin)] en secondes.
     Sert à « Enlever les blancs », comme CapCut. Rien n'est envoyé sur internet."""

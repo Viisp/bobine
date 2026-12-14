@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QStyledItemDelegate, QFrame, Q
 
 from .. import subs, system
 from ..config import ASSETS, log
-from ..montage import SPLIT_BORDER, Export, crop_box, region_box, silences, split_heights, video_size
+from ..montage import SPLIT_BORDER, WAVE_RATE, Export, wave_peaks, crop_box, region_box, silences, split_heights, video_size
 from ..recorder import media_duration, video_frame
 from . import icons
 from .theme import C
@@ -556,7 +556,8 @@ class Timeline(QWidget):
     item_selected = Signal(str, int)   # musique / effet / texte choisi ("", -1 = aucun)
     items_changed = Signal()           # musique / effet / texte déplacé ou étiré
     RULER, TRACK_V, TRACK_S, GAP, PAD = 18, 34, 34, 6, 8
-    TRACK_E, TRACK_T, TRACK_M = 22, 22, 24
+    TRACK_E, TRACK_T, TRACK_M = 22, 22, 30
+    waves_ready = Signal()
 
     def __init__(self):
         super().__init__()
@@ -573,6 +574,37 @@ class Timeline(QWidget):
         self.sel_seg = None
         self.view0, self.view_len = 0.0, 0.0
         self._drag = None
+        self.src_path = None
+        self.waves = {}                    # fichier -> onde (None = en calcul ou pas de son)
+        self.waves_ready.connect(self.update)
+
+    def wave(self, path):
+        """Onde du son d'un fichier, calculée une fois en arrière-plan."""
+        path = str(path)
+        if path not in self.waves:
+            self.waves[path] = None
+
+            def work():
+                self.waves[path] = wave_peaks(path)
+                self.waves_ready.emit()
+            threading.Thread(target=work, daemon=True).start()
+        return self.waves[path]
+
+    def _draw_wave(self, p, r, peaks, src_t, color):
+        """Onde dans le rectangle r : src_t(x) donne le moment du fichier pour la colonne x (None = rien)."""
+        if peaks is None or r.width() < 2:
+            return
+        p.setPen(QPen(color, 1))
+        mid, half = r.center().y(), r.height() / 2 - 2
+        x, x1 = max(r.left(), 0.0), min(r.right(), float(self.width()))
+        while x < x1:
+            t = src_t(x)
+            if t is not None:
+                i = int(t * WAVE_RATE)
+                if 0 <= i < len(peaks):
+                    h = max(0.5, peaks[i] / 255 * half)
+                    p.drawLine(QPointF(x, mid - h), QPointF(x, mid + h))
+            x += 2
 
     def set_duration(self, d):
         self.duration = max(0.0, d)
@@ -677,6 +709,15 @@ class Timeline(QWidget):
                     p.setPen(QPen(QColor(C.accent), 2))
                     p.setBrush(Qt.NoBrush)
                     p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 2, 2)
+            if self.src_path:
+                pk = self.wave(self.src_path)
+                kept = [(a, b) for a, b, removed in self.project.segments(self.duration) if not removed]
+
+                def vt(x):
+                    t = self._t(x)
+                    return t if any(a <= t < b for a, b in kept) else None
+                lo = QRectF(rv.x(), rv.y() + rv.height() * 0.35, rv.width(), rv.height() * 0.62)
+                self._draw_wave(p, lo, pk, vt, QColor(255, 255, 255, 70))
             p.setPen(QPen(QColor(C.t1), 2))
             for s in self.project.splits:
                 x = self._x(s)
@@ -708,6 +749,13 @@ class Timeline(QWidget):
             p.setPen(QPen(QColor(C.accent), 1.5) if sel else Qt.NoPen)
             p.setBrush(colors[kind])
             p.drawRoundedRect(r, 2, 2)
+            if kind == "music" and self.project:
+                m, d = self.project.music[i], self.duration
+
+                def mt(x, m=m, d=d):
+                    o = self.project.to_out(self._t(x), d) - float(m["at"])
+                    return o + float(m.get("trim", 0.0)) if 0 <= o <= float(m["len"]) else None
+                self._draw_wave(p, r.adjusted(0, 1, 0, -1), self.wave(m["path"]), mt, QColor(255, 255, 255, 90))
             if r.width() > 16:
                 p.setPen(QColor(C.t1))
                 p.drawText(r.adjusted(5, 0, -4, 0), Qt.AlignVCenter | Qt.AlignLeft,
@@ -1075,6 +1123,7 @@ class MontageWindow(QWidget):
 
         self.bar = Timeline()
         self.bar.project = self.project
+        self.bar.src_path = str(path)
         self.bar.seek.connect(self._seek)
         self.bar.changed.connect(self._timeline_changed)
         self.bar.selected.connect(self._cue_clicked)
@@ -2028,6 +2077,8 @@ class MontageWindow(QWidget):
                 except (OSError, ValueError):
                     fr = None
                 self.preview.set_camera_hint(fr)
+                if not fr:
+                    self.status.setText("Pas de caméra notée pour cette vidéo : glisse le cadre du haut sur ta caméra.")
             self.preview.set_split(True)
         else:
             self.preview.set_tiktok(tiktok and ok)
