@@ -356,12 +356,21 @@ def edit_command(ff, src, keep, dst, enc="libx264", box=None, ass=False, audio=T
     parts.append(f"[vc]{','.join(post) if post else 'null'}[o0]")
     ins = ["-i", src]
     k0 = 1
-    for k, (png, x, y, sz, ta, tb) in enumerate(overlays):
-        ins += ["-i", png]
+    for k, ov in enumerate(overlays):
+        png, x, y, sz, ta, tb = ov[:6]
+        opt = ov[6] if len(ov) > 6 else {}               # photo / vidéo ajoutée : {"h": hauteur, "video": True, "trim": s}
         s_ = max(2, int(round(sz)))
-        parts.append(f"[{k0 + k}:v]scale={s_}:{s_},format=rgba[e{k}]")
-        parts.append(f"[o{k}][e{k}]overlay=x={int(round(x))}:y={int(round(y))}:enable='between(t,{ta:.3f},{tb:.3f})'"
-                     f"[o{k + 1}]")
+        h_ = max(2, int(round(opt.get("h", sz))))
+        if opt.get("video"):                             # la vidéo démarre à ta (temps de la vidéo finale)
+            ins += ["-ss", f"{float(opt.get('trim', 0.0)):.3f}", "-i", png]
+            parts.append(f"[{k0 + k}:v]setpts=PTS-STARTPTS+{ta:.3f}/TB,scale={s_ // 2 * 2}:{h_ // 2 * 2},format=rgba[e{k}]")
+            eof = ":eof_action=pass"
+        else:
+            ins += ["-i", png]
+            parts.append(f"[{k0 + k}:v]scale={s_}:{h_},format=rgba[e{k}]")
+            eof = ""
+        parts.append(f"[o{k}][e{k}]overlay=x={int(round(x))}:y={int(round(y))}{eof}:"
+                     f"enable='between(t,{ta:.3f},{tb:.3f})'[o{k + 1}]")
     vout = f"[o{len(overlays)}]"
     total = sum((b - a) / r for a, b, r in keep)
     # son : la vidéo (volume) + musiques (fondus, baisse sous la voix)

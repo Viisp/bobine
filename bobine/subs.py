@@ -119,6 +119,7 @@ class Project:
     voice: float = 1.0                             # volume du son de la vidéo (0 = muet, 2 = deux fois plus fort)
     fx: list = field(default_factory=list)         # effets sur un moment (temps d'origine) : zoom, vitesse, look
     texts: list = field(default_factory=list)      # textes libres (temps d'origine), en plus des sous-titres
+    media: list = field(default_factory=list)      # photos et vidéos posées par-dessus (temps d'origine)
     trans: dict = field(default_factory=dict)      # transitions aux coups de ciseau {"12.345": "fade" | "flash" | "zoom"}
 
     # ---------- ciseau : morceaux de vidéo ----------
@@ -250,6 +251,13 @@ class Project:
                 return f.get("look")
         return None
 
+    def add_media(self, path, kind, a, b, aspect):
+        """Photo ou vidéo par-dessus. x, y : centre ; w : largeur (fractions de la vidéo finale) ; aspect : h / l."""
+        m = {"path": str(path), "kind": kind, "a": round(a, 3), "b": round(b, 3), "x": 0.5, "y": 0.5, "w": 0.4,
+             "aspect": round(aspect, 4), "trim": 0.0}
+        self.media.append(m)
+        return m
+
     def add_text(self, a, b, text="Ton texte"):
         t = {"a": round(a, 3), "b": round(b, 3), "text": text, "x": 0.5, "y": 0.2, "size": 1.0, "color": "#FFFFFF",
              "box": False, "font": ""}
@@ -270,7 +278,7 @@ class Project:
     # ---------- annuler (Ctrl+Z) ----------
     LOOK = ("color", "ocolor", "stroke", "bg", "bold", "underline", "italic", "spacing", "align")
     FIELDS = ("style", "size", "accent", "pos", "case", "font", "emoji", "splits", "removed", "music", "voice", "fx", "texts",
-              "trans") + LOOK
+              "trans", "media") + LOOK
 
     def snapshot(self):
         return copy.deepcopy(([(w.t, w.s, w.e, w.o, w.br) for w in self.words], [getattr(self, f) for f in self.FIELDS]))
@@ -318,6 +326,7 @@ class Project:
             pr.voice = float(d.get("voice", 1.0))
             pr.fx = [dict(f) for f in d.get("fx", []) if isinstance(f, dict) and f.get("kind") in FX_KINDS]
             pr.texts = [dict(t) for t in d.get("texts", []) if isinstance(t, dict)]
+            pr.media = [dict(m) for m in d.get("media", []) if isinstance(m, dict) and m.get("path")]
             pr.trans = {str(k): v for k, v in d.get("trans", {}).items() if v in TRANSITIONS}
             return pr
         except (ValueError, TypeError, OSError):

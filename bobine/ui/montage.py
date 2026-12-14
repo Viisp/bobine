@@ -259,8 +259,40 @@ class Preview(QWidget):
         self._sub_rect = QRectF()
         if self.show_subs and self.project and self.project.words:
             self._paint_subs(p)
+        if self.project and self.project.media:
+            self._paint_media(p)
         if self.project and self.project.texts:
             self._paint_texts(p)
+
+    def _media_image(self, m):
+        """Image d'une photo, ou première image d'une vidéo (gardée en mémoire)."""
+        cache = self.__dict__.setdefault("_media_cache", {})
+        key = (m["path"], m.get("trim", 0.0))
+        if key not in cache:
+            if m.get("kind") == "video":
+                data = video_frame(m["path"], float(m.get("trim", 0.0)))
+                cache[key] = QImage.fromData(data) if data else QImage()
+            else:
+                cache[key] = QImage(m["path"])
+        return cache[key]
+
+    def _paint_media(self, p):
+        """Photos et vidéos posées par-dessus (une vidéo est montrée par sa première image)."""
+        r, _w, _h = self.out_frame()
+        if r.isEmpty():
+            return
+        for m in self.project.media:
+            if not (m["a"] <= self.t <= m["b"]):
+                continue
+            img = self._media_image(m)
+            mw = float(m.get("w", 0.4)) * r.width()
+            mh = mw * float(m.get("aspect", 1.0))
+            box = QRectF(r.x() + float(m.get("x", 0.5)) * r.width() - mw / 2,
+                         r.y() + float(m.get("y", 0.5)) * r.height() - mh / 2, mw, mh)
+            if img.isNull():
+                p.fillRect(box, QColor(255, 255, 255, 40))
+            else:
+                p.drawImage(box, img)
 
     def _paint_texts(self, p):
         """Textes libres visibles à ce moment, à leur place dans la vidéo finale (contour noir, comme à l'export)."""
@@ -522,14 +554,14 @@ class Timeline(QWidget):
     item_selected = Signal(str, int)   # musique / effet / texte choisi ("", -1 = aucun)
     items_changed = Signal()           # musique / effet / texte déplacé ou étiré
     RULER, TRACK_V, TRACK_S, GAP, PAD = 18, 34, 34, 6, 8
-    TRACK_E, TRACK_T, TRACK_M = 22, 22, 30
+    TRACK_E, TRACK_T, TRACK_P, TRACK_M = 22, 22, 24, 30
     waves_ready = Signal()
     view_changed = Signal()            # partie visible changée (zoom, défilement)
 
     def __init__(self):
         super().__init__()
-        self.setMinimumHeight(self.RULER + self.TRACK_V + self.TRACK_E + self.TRACK_S + self.TRACK_T + self.TRACK_M
-                            + 5 * self.GAP + 6)
+        self.setMinimumHeight(self.RULER + self.TRACK_V + self.TRACK_E + self.TRACK_S + self.TRACK_T + self.TRACK_P
+                            + self.TRACK_M + 6 * self.GAP + 6)
         self.sel_item = ("", -1)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.ClickFocus)
@@ -597,7 +629,7 @@ class Timeline(QWidget):
     def _all_rows(self):
         """Pistes de haut en bas : vidéo, effets, sous-titres, textes, musique."""
         out, y = {}, self.RULER + self.GAP
-        for key, hgt in (("v", self.TRACK_V), ("e", self.TRACK_E), ("s", self.TRACK_S), ("t", self.TRACK_T),
+        for key, hgt in (("v", self.TRACK_V), ("e", self.TRACK_E), ("s", self.TRACK_S), ("t", self.TRACK_T), ("p", self.TRACK_P),
                          ("m", self.TRACK_M)):
             out[key] = QRectF(self.PAD, y, self.width() - 2 * self.PAD, hgt)
             y += hgt + self.GAP
@@ -622,6 +654,8 @@ class Timeline(QWidget):
             out.append(("fx", i, f["a"], f["b"], "e", name))
         for i, t in enumerate(pr.texts):
             out.append(("text", i, t["a"], t["b"], "t", str(t.get("text", "")).replace("\n", " ")))
+        for i, m in enumerate(pr.media):
+            out.append(("media", i, m["a"], m["b"], "p", Path(m["path"]).stem))
         for i, m in enumerate(pr.music):
             a = pr.to_src(float(m["at"]), d)
             b = pr.to_src(float(m["at"]) + float(m["len"]), d)
@@ -708,7 +742,8 @@ class Timeline(QWidget):
                            p.fontMetrics().elidedText(text, Qt.ElideRight, int(r.width() - 9)))
         # pistes effets, textes, musique
         rows = self._all_rows()
-        colors = {"fx": QColor(124, 58, 237, 150), "text": QColor(56, 189, 248, 120), "music": QColor(34, 197, 94, 120)}
+        colors = {"fx": QColor(124, 58, 237, 150), "text": QColor(56, 189, 248, 120), "music": QColor(34, 197, 94, 120),
+                  "media": QColor(245, 158, 11, 130)}
         f.setPixelSize(10)
         p.setFont(f)
         for kind, i, a, b, row, name in self._items():
@@ -780,7 +815,7 @@ class Timeline(QWidget):
             kind, i, edge = hit
             self.sel_item = (kind, i)
             self.item_selected.emit(kind, i)
-            item = {"fx": self.project.fx, "text": self.project.texts, "music": self.project.music}[kind][i]
+            item = {"fx": self.project.fx, "text": self.project.texts, "music": self.project.music, "media": self.project.media}[kind][i]
             self._drag = ("item", kind, i, edge, pos.x(), dict(item))
             self.update()
             return
@@ -863,8 +898,8 @@ class Timeline(QWidget):
         _k, kind, i, edge, x0, snap = self._drag
         dt = (pos.x() - x0) / max(1, self.width() - 2 * self.PAD) * self.view_len
         pr, d = self.project, self.duration
-        if kind in ("fx", "text"):
-            item = (pr.fx if kind == "fx" else pr.texts)[i]
+        if kind in ("fx", "text", "media"):
+            item = {"fx": pr.fx, "text": pr.texts, "media": pr.media}[kind][i]
             a, b = snap["a"], snap["b"]
             if edge == "m":
                 dt = min(max(dt, -a), d - b)
@@ -1112,7 +1147,8 @@ class MontageWindow(QWidget):
         add.setSpacing(6)
         add.addWidget(label("Ajouter", "faint"))
         for text, ic, tip, fn in (
-                ("Musique", "audio", "Ajoute une musique ou un son de ton PC à la tête de lecture", self.add_music),
+                ("Média", "audio", "Ajoute une musique, un son, une photo ou une vidéo de ton PC à la tête de lecture",
+                 self.add_media),
                 ("Zoom", "lens", "Zoom doux sur une zone, à la tête de lecture (2 s, à étirer)", lambda: self.add_fx("zoom")),
                 ("Vitesse", "retry", "Ralenti ou accéléré sur un moment", lambda: self.add_fx("speed")),
                 ("Effet", "image", "Noir et blanc, couleurs, flou… sur un moment", lambda: self.add_fx("look")),
@@ -1717,14 +1753,41 @@ class MontageWindow(QWidget):
         a = min(self.bar.pos, max(0.0, d - 0.5))
         return a, min(d, a + length)
 
-    def add_music(self):
+    def add_media(self):
         if not self.bar.duration:
             return
         from PySide6.QtWidgets import QFileDialog
-        path, _ = QFileDialog.getOpenFileName(self, "Choisir une musique ou un son", str(Path(self.path).parent),
-                                              "Sons (*.mp3 *.wav *.m4a *.aac *.ogg *.flac *.opus *.wma *.mp4 *.mkv)")
-        if not path:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Choisir une musique, une photo ou une vidéo", str(Path(self.path).parent),
+            "Médias (*.mp3 *.wav *.m4a *.aac *.ogg *.flac *.opus *.wma *.png *.jpg *.jpeg *.webp *.bmp *.gif "
+            "*.mp4 *.mkv *.mov *.webm *.avi);;Sons (*.mp3 *.wav *.m4a *.aac *.ogg *.flac *.opus *.wma);;"
+            "Photos (*.png *.jpg *.jpeg *.webp *.bmp *.gif);;Vidéos (*.mp4 *.mkv *.mov *.webm *.avi)")
+        if path:
+            self.add_media_file(path)
+
+    def add_media_file(self, path):
+        """Photo ou vidéo : posée par-dessus ; son (ou vidéo sans image) : piste musique."""
+        ext = Path(path).suffix.lower()
+        if ext in (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"):
+            img = QImage(path)
+            if img.isNull():
+                self.status.setText("Cette image ne s'ouvre pas.")
+                return
+            a, b = self._range_here(4.0)
+            m = self.project.add_media(path, "image", a, b, img.height() / max(1, img.width()))
+            self._select_new("media", self.project.media.index(m))
             return
+        if ext in (".mp4", ".mkv", ".mov", ".webm", ".avi"):
+            sz = video_size(path)
+            if sz and sz[0]:
+                flen = media_duration(path) or 4.0
+                a, b = self._range_here(min(flen, 10.0))
+                m = self.project.add_media(path, "video", a, b, sz[1] / sz[0])
+                self._select_new("media", self.project.media.index(m))
+                return
+        self.add_music(path)
+
+    def add_music(self, path):
         flen = media_duration(path) or 0.0
         if flen <= 0.2:
             self.status.setText("Ce fichier n'a pas de son lisible.")
@@ -1796,14 +1859,14 @@ class MontageWindow(QWidget):
         self._item_selected("", -1)
 
     def _delete_item(self, kind, i):
-        lst = {"fx": self.project.fx, "text": self.project.texts, "music": self.project.music}[kind]
+        lst = {"fx": self.project.fx, "text": self.project.texts, "music": self.project.music, "media": self.project.media}[kind]
         if 0 <= i < len(lst):
             del lst[i]
         self._close_inspector()
         self._items_changed()
 
     def _build_inspector(self, kind, i):
-        lst = {"fx": self.project.fx, "text": self.project.texts, "music": self.project.music}[kind]
+        lst = {"fx": self.project.fx, "text": self.project.texts, "music": self.project.music, "media": self.project.media}[kind]
         if not 0 <= i < len(lst):
             return QWidget()
         item = lst[i]
@@ -1812,7 +1875,8 @@ class MontageWindow(QWidget):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(10)
         head = QHBoxLayout()
-        title = {"music": "Musique", "text": "Texte"}.get(kind) or subs.FX_KINDS[item["kind"]]["name"]
+        title = {"music": "Musique", "text": "Texte",
+                 "media": "Vidéo" if item.get("kind") == "video" else "Photo"}.get(kind) or subs.FX_KINDS[item["kind"]]["name"]
         head.addWidget(label(title, "h2"))
         head.addStretch()
         back = button("", "ghost", compact=True, icon="x")
@@ -1869,6 +1933,15 @@ class MontageWindow(QWidget):
             v.addLayout(g)
             v.addWidget(label("Glisse la musique sur la timeline pour la déplacer, tire ses bords pour la raccourcir. "
                               "Le son s'entend pendant la lecture.", "faint", wrap=True))
+        elif kind == "media":
+            v.addWidget(Elided(Path(item["path"]).name, "faint"))
+            line("Taille", slider(5, 100, float(item.get("w", 0.4)) * 100, setter("w", 0.01), lambda x: f"{x} %"))
+            line("Gauche ↔ droite", slider(0, 100, float(item.get("x", 0.5)) * 100, setter("x", 0.01), lambda x: f"{x} %"))
+            line("Haut ↕ bas", slider(0, 100, float(item.get("y", 0.5)) * 100, setter("y", 0.01), lambda x: f"{x} %"))
+            v.addLayout(g)
+            v.addWidget(label("Posée par-dessus la vidéo. Glisse-la sur la timeline, tire ses bords pour la durée."
+                              + (" Le son de cette vidéo n'est pas repris." if item.get("kind") == "video" else ""),
+                              "faint", wrap=True))
         elif kind == "fx" and item["kind"] == "zoom":
             line("Force", slider(110, 300, float(item["scale"]) * 100, setter("scale", 0.01), lambda x: f"×{x / 100:.1f}"))
             line("Gauche ↔ droite", slider(0, 100, float(item["x"]) * 100, setter("x", 0.01), lambda x: f"{x} %"))
@@ -2160,8 +2233,23 @@ class MontageWindow(QWidget):
                     for png, x, y, size, a, b in subs.emoji_items(pr, w, h, subs.qt_measure):
                         for pa, pb in subs.pieces(a, b, keep):
                             overlays.append((png, x, y, size, pa, pb))
+        media_ov = []
+        if pr.media:                                  # photos / vidéos par-dessus, en pixels de la vidéo finale
+            W, H = (1920, 1080) if box == "youtube" else (1080, 1920) if box else (self.preview.src_size or (0, 0))
+            for m in pr.media:
+                if not (W and H):
+                    break
+                mw = float(m.get("w", 0.4)) * W
+                mh = mw * float(m.get("aspect", 1.0))
+                x, y = float(m.get("x", 0.5)) * W - mw / 2, float(m.get("y", 0.5)) * H - mh / 2
+                ps = subs.pieces(m["a"], m["b"], keep)
+                for pa, pb in ps:
+                    opt = {"h": mh}
+                    if m.get("kind") == "video":
+                        opt.update(video=True, trim=float(m.get("trim", 0.0)) + pa - ps[0][0])
+                    media_ov.append((m["path"], x, y, mw, pa, pb, opt))
         extra = dict(fx=pr.fx, trans=pr.trans, music=pr.music, voice=pr.voice, size=self.preview.src_size)
-        self.export = Export(self.path, keep, box, ass, subs.FONTS, overlays=overlays[:60], extra=extra)
+        self.export = Export(self.path, keep, box, ass, subs.FONTS, overlays=overlays[:60] + media_ov, extra=extra)
         self.export.progress.connect(lambda v: self.progress.set_value(v * 100))
         self.export.done.connect(self._done)
         self.export.failed.connect(lambda m: self._export_end(f"Échec : {m}"))
