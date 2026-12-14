@@ -43,6 +43,36 @@ def has_audio(path):
     return bool(re.search(r"Stream #.*Audio:", probe(path)))
 
 
+def silences(path, noise_db=-35, min_len=0.6):
+    """Moments où l'on n'entend presque rien (silencedetect de ffmpeg) : [(début, fin)] en secondes.
+    Sert à « Enlever les blancs », comme CapCut. Rien n'est envoyé sur internet."""
+    ff = ffmpeg_path()
+    if not ff or not has_audio(path):
+        return []
+    try:
+        r = subprocess.run([ff, "-hide_banner", "-nostats", "-i", path, "-vn", "-sn", "-dn", "-af",
+                            f"silencedetect=noise={noise_db}dB:d={min_len}", "-f", "null", "-"],
+                           capture_output=True, text=True, timeout=1800, creationflags=NO_WINDOW,
+                           encoding="utf-8", errors="replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return parse_silences(r.stderr)
+
+
+def parse_silences(text, dur=None):
+    out, start = [], None
+    for m in re.finditer(r"silence_(start|end): (-?[\d.]+)", text):
+        t = max(0.0, float(m.group(2)))
+        if m.group(1) == "start":
+            start = t
+        elif start is not None:
+            out.append((start, t))
+            start = None
+    if start is not None and dur:                  # silence jusqu'à la fin de la vidéo
+        out.append((start, dur))
+    return out
+
+
 def parse_size(text):
     m = re.search(r"Video:.*?\b(\d{2,5})x(\d{2,5})\b", text)
     return (int(m.group(1)), int(m.group(2))) if m else None

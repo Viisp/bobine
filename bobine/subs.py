@@ -143,6 +143,34 @@ class Project:
         else:
             self.removed = merge(self.removed + [[a, b]])
 
+    def cut_silences(self, ranges, dur, pad=0.12, shortest=0.3):
+        """Enlève les blancs trouvés (en gardant un petit souffle de pad secondes de chaque côté) : coups de ciseau
+        aux bords, morceaux enlevés. Renvoie (nombre de blancs enlevés, secondes enlevées)."""
+        n, total = 0, 0.0
+        before = (list(self.splits), [list(r) for r in self.removed])
+        for a, b in ranges:
+            a = 0.0 if a <= 0.05 else a + pad
+            b = dur if b >= dur - 0.05 else b - pad
+            if b - a < shortest or self.is_removed((a + b) / 2):
+                continue
+            for t in (a, b):
+                if 0 < t < dur:
+                    self.splits = [x for x in self.splits if abs(x - t) > 0.05] + [round(t, 3)]
+            self.removed = merge(self.removed + [[round(a, 3) if a > 0 else 0.0, round(b, 3) if b < dur else dur]])
+            n += 1
+            total += b - a
+        self.splits.sort()
+        if not self.keep(dur):                     # tout était silencieux : on ne vide pas la vidéo
+            self.splits, self.removed = before
+            return 0, 0.0
+        return n, total
+
+    def move_split(self, old, new):
+        """Déplace un coup de ciseau (et les bords des morceaux enlevés qui le touchent)."""
+        self.splits = sorted(new if abs(x - old) < 1e-6 else x for x in self.splits)
+        self.removed = merge([[new if abs(a - old) < 1e-6 else a, new if abs(b - old) < 1e-6 else b]
+                              for a, b in self.removed if (new if abs(b - old) < 1e-6 else b) - (new if abs(a - old) < 1e-6 else a) > 1e-3])
+
     def keep(self, dur):
         """Parties gardées [(début, fin)] dans l'ordre."""
         out, t = [], 0.0

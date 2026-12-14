@@ -2,10 +2,11 @@
 avec les styles de Tom, format TikTok 9:16, export."""
 import copy
 import json
+import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QObject, QPoint, QPointF, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (QBrush, QColor, QFont, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPen, QShortcut)
 try:                                                  # lecteur de Qt (image + son) ; sans lui, aperçu image par image via ffmpeg
     from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
@@ -17,7 +18,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QStyledItemDelegate, QFrame, Q
 
 from .. import subs, system
 from ..config import ASSETS, log
-from ..montage import SPLIT_BORDER, Export, crop_box, region_box, split_heights, video_size
+from ..montage import SPLIT_BORDER, Export, crop_box, region_box, silences, split_heights, video_size
 from ..recorder import media_duration, video_frame
 from . import icons
 from .theme import C
@@ -472,6 +473,7 @@ class Timeline(QWidget):
     changed = Signal()            # sous-titres déplacés ou étirés
     selected = Signal(int)        # phrase choisie (indice), -1 = aucune
     seg_selected = Signal()
+    cuts_changed = Signal()       # trait de coupe déplacé
     RULER, TRACK_V, TRACK_S, GAP, PAD = 18, 34, 34, 6, 8
 
     def __init__(self):
@@ -588,11 +590,24 @@ class Timeline(QWidget):
                 return n, edge
         return -1, None
 
+    def _split_at(self, pos):
+        """Trait de coupe sous la souris (piste vidéo), ou None."""
+        rv, _rs = self._rows()
+        if not self.project or not rv.adjusted(0, -2, 0, 2).contains(pos):
+            return None
+        near = [(abs(self._x(t) - pos.x()), t) for t in self.project.splits]
+        near = [x for x in near if x[0] <= 5]
+        return min(near)[1] if near else None
+
     def mousePressEvent(self, e):
         if e.button() != Qt.LeftButton or not self.duration:
             return
         pos = e.position()
         rv, rs = self._rows()
+        cut = self._split_at(pos)
+        if cut is not None:
+            self._drag = ("split", cut)
+            return
         n, edge = self._cue_at(pos)
         if n >= 0:
             c = self.cues[n]
@@ -618,11 +633,24 @@ class Timeline(QWidget):
         pos = e.position()
         if not self._drag:
             n, edge = self._cue_at(pos)
-            self.setCursor(Qt.SizeHorCursor if edge in ("l", "r") else Qt.OpenHandCursor if edge == "m"
-                           else Qt.PointingHandCursor)
+            self.setCursor(Qt.SizeHorCursor if edge in ("l", "r") or self._split_at(pos) is not None
+                           else Qt.OpenHandCursor if edge == "m" else Qt.PointingHandCursor)
             return
         if self._drag[0] == "seek":
             self.seek.emit(self._t(pos.x()))
+            return
+        if self._drag[0] == "split":
+            cur = self._drag[1]
+            others = [t for t in self.project.splits if abs(t - cur) > 1e-6]
+            lo = max([0.0] + [t for t in others if t < cur]) + 0.1
+            hi = min([self.duration] + [t for t in others if t > cur]) - 0.1
+            new = round(min(max(self._t(pos.x()), lo), hi), 3)
+            if lo < hi and abs(new - cur) > 1e-6:
+                self.project.move_split(cur, new)
+                self._drag = ("split", new)
+                self.sel_seg = None
+                self.seek.emit(new)
+                self.cuts_changed.emit()
             return
         _k, edge, x0, snap, idx, a, b = self._drag
         dt = (pos.x() - x0) / max(1, self.width() - 2 * self.PAD) * self.view_len
@@ -638,6 +666,8 @@ class Timeline(QWidget):
 
     def mouseReleaseEvent(self, e):
         was_cue = bool(self._drag and self._drag[0] == "cue")
+        if self._drag and self._drag[0] == "split":
+            self.seg_selected.emit()
         self._drag = None
         if was_cue:
             self.changed.emit()
@@ -766,6 +796,11 @@ class ColorPopup(QFrame):
 
 
 # ====================================================================== fenêtre
+class _Job(QObject):
+    """Résultat d'un calcul fait hors du fil principal (ex. recherche des blancs)."""
+    done = Signal(object)
+
+
 class MontageWindow(QWidget):
     exported = Signal(str)
     open_requested = Signal(str)      # « Ouvrir une autre vidéo »
@@ -798,6 +833,10 @@ class MontageWindow(QWidget):
         other.setToolTip("Monter une autre vidéo de ton PC")
         other.clicked.connect(self._open_other)
         head.addWidget(other)
+        self.short_btn = button("Short en 1 clic", "secondary", compact=True, icon="phone")
+        self.short_btn.setToolTip("Enlève les blancs, passe en vertical et écrit les sous-titres, d'un coup")
+        self.short_btn.clicked.connect(self.make_short)
+        head.addWidget(self.short_btn)
         self.mode = Segmented([("full", "Original"), ("tiktok", "TikTok 9:16"), ("split", "Caméra + jeu")], "full")
         self.mode.setToolTip("Caméra + jeu : vidéo verticale avec ta caméra en haut (avec contour) et le jeu en bas")
         self.mode_key = "full"
@@ -830,8 +869,12 @@ class MontageWindow(QWidget):
         self.remove_btn.clicked.connect(self.toggle_segment)
         self.remove_btn.setEnabled(False)
         row.addWidget(self.remove_btn)
+        self.silence_btn = button("Enlever les blancs", "secondary", compact=True, icon="wave")
+        self.silence_btn.setToolTip("Coupe tout seul les moments où l'on ne parle pas (Ctrl + Z pour annuler)")
+        self.silence_btn.clicked.connect(lambda: self.cut_silences())
+        row.addWidget(self.silence_btn)
         row.addStretch()
-        row.addWidget(label("Molette : avancer · Ctrl + molette : zoom", "faint"))
+        row.addWidget(label("Molette : avancer · Ctrl + molette : zoom · glisser un trait de coupe pour l'ajuster", "faint"))
         self.time_lbl = label("0:00 / 0:00", "mono")
         row.addWidget(self.time_lbl)
         lay.addLayout(row)
@@ -842,6 +885,7 @@ class MontageWindow(QWidget):
         self.bar.changed.connect(self._timeline_changed)
         self.bar.selected.connect(self._cue_clicked)
         self.bar.seg_selected.connect(self._seg_selected)
+        self.bar.cuts_changed.connect(self._cuts_changed)
         lay.addWidget(self.bar)
 
         foot = QHBoxLayout()
@@ -1375,6 +1419,53 @@ class MontageWindow(QWidget):
         self.preview.update()
         self._update_keep()
         self._touched()
+
+    def _cuts_changed(self):
+        self._seg_selected()
+        self.bar.update()
+        self.preview.update()
+        self._update_keep()
+        self._touched()
+
+    # ---------- coupes automatiques (comme CapCut) ----------
+    def cut_silences(self, then=None):
+        """Cherche les blancs (sans internet) puis les enlève. then : suite à lancer après (Short en 1 clic)."""
+        if not self.bar.duration or getattr(self, "_silence_job", None):
+            return
+        self.silence_btn.setEnabled(False)
+        self.status.setText("Recherche des blancs…")
+        job = self._silence_job = _Job(self)
+        job.done.connect(lambda found: self._silences_found(found, then))
+        path = self.path
+        threading.Thread(target=lambda: job.done.emit(silences(path)), daemon=True).start()
+
+    def _silences_found(self, found, then):
+        self._silence_job = None
+        self.silence_btn.setEnabled(True)
+        n, total = self.project.cut_silences(found, self.bar.duration)
+        if n:
+            self.status.setText(f"{n} blanc{'s' if n > 1 else ''} enlevé{'s' if n > 1 else ''} ({total:.1f} s). "
+                                "Ctrl + Z pour annuler.")
+            self.bar.sel_seg = None
+            self._seg_selected()
+            self.bar.update()
+            self.preview.update()
+            self._update_keep()
+            self._touched()
+        else:
+            self.status.setText("Aucun blanc à enlever.")
+        if then:
+            then()
+
+    def make_short(self):
+        """Short en 1 clic : blancs enlevés, format vertical (Caméra + jeu si une caméra a été filmée), sous-titres."""
+        def rest():
+            key = "split" if Path(self.path).with_suffix(".camera.json").exists() else "tiktok"
+            self.mode.set_value(key)
+            self._mode_changed(key)
+            if not self.project.words and self.transcriber is None:
+                self.generate()
+        self.cut_silences(then=rest)
 
     # ---------- lecture ----------
     def _duration(self, ms):
