@@ -16,7 +16,6 @@ ACTIONS = [
     ("m_play", "Lecture / pause", "Montage", False),
     ("m_split", "Couper ici (ciseau)", "Montage", False),
     ("m_remove", "Enlever / remettre le morceau", "Montage", False),
-    ("m_silences", "Enlever les blancs", "Montage", False),
     ("m_back", "Reculer de 5 secondes", "Montage", False),
     ("m_fwd", "Avancer de 5 secondes", "Montage", False),
     ("m_export", "Exporter", "Montage", False),

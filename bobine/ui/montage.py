@@ -1133,10 +1133,6 @@ class MontageWindow(QWidget):
         self.remove_btn.clicked.connect(self.toggle_segment)
         self.remove_btn.setEnabled(False)
         row.addWidget(self.remove_btn)
-        self.silence_btn = button("Enlever les blancs", "secondary", compact=True, icon="wave")
-        self.silence_btn.setToolTip("Coupe tout seul les moments où l'on ne parle pas (Ctrl + Z pour annuler)")
-        self.silence_btn.clicked.connect(lambda: self.cut_silences())
-        row.addWidget(self.silence_btn)
         row.addStretch()
         row.addWidget(label("Molette : avancer · Ctrl + molette : zoom · glisser un trait de coupe pour l'ajuster", "faint"))
         self.time_lbl = label("0:00 / 0:00", "mono")
@@ -1731,7 +1727,6 @@ class MontageWindow(QWidget):
             sc.deleteLater()
         self._keys = []
         acts = {"m_play": self.toggle_play, "m_split": self.split_here, "m_remove": self.toggle_segment,
-                "m_silences": lambda: self.cut_silences(),
                 "m_back": lambda: self._seek(max(0.0, self.bar.pos - 5)),
                 "m_fwd": lambda: self._seek(min(self.bar.duration, self.bar.pos + 5)), "m_export": self.start_export}
         for key, fn in acts.items():
@@ -2002,7 +1997,6 @@ class MontageWindow(QWidget):
         """Cherche les blancs (sans internet) puis les enlève. then : suite à lancer après."""
         if not self.bar.duration or getattr(self, "_silence_job", None):
             return
-        self.silence_btn.setEnabled(False)
         self.status.setText("Recherche des blancs…")
         job = self._silence_job = _Job(self)
         job.done.connect(lambda found: self._silences_found(found, then))
@@ -2011,7 +2005,6 @@ class MontageWindow(QWidget):
 
     def _silences_found(self, found, then):
         self._silence_job = None
-        self.silence_btn.setEnabled(True)
         n, total = self.project.cut_silences(found, self.bar.duration)
         if n:
             self.status.setText(f"{n} blanc{'s' if n > 1 else ''} enlevé{'s' if n > 1 else ''} ({total:.1f} s). "
