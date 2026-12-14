@@ -1,0 +1,81 @@
+# Fabrique l'installeur sur GitHub à chaque envoi, puis le publie comme nouvelle version.
+# Les apps installées regardent cette dernière version au démarrage (voir cadre/autoupdate.py).
+# Numéro de version : celui du fichier d'installation, ou le dernier publié + 1 s'il est déjà pris.
+name: Installeur
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "tests/**", ".gitignore"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: installeur
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      ISS: installer/Bobine.iss
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Numéro de version
+        shell: pwsh
+        run: |
+          $iss = Get-Content $env:ISS -Raw
+          $next = [version][regex]::Match($iss, '#define AppVersion "([0-9.]+)"').Groups[1].Value
+          $tag = gh release list --limit 1 --exclude-drafts --exclude-pre-releases --json tagName --jq '.[0].tagName'
+          if ($tag -and $tag -ne 'null') {
+            $last = [version]$tag.TrimStart('v')
+            $bump = [version]::new($last.Major, $last.Minor, $last.Build + 1)
+            if ($bump -gt $next) { $next = $bump }
+          }
+          $v = "$($next.Major).$($next.Minor).$($next.Build)"
+          # remplacement octet par octet : l'encodage du fichier d'installation reste intact
+          python -c "import re,sys; p=sys.argv[1]; q=chr(34).encode(); b=open(p,'rb').read(); b=re.sub(rb'#define AppVersion '+q+rb'[0-9.]+'+q, b'#define AppVersion '+q+sys.argv[2].encode()+q, b, count=1); open(p,'wb').write(b)" $env:ISS $v
+          Set-Content bobine\version.py "VERSION = `"$v`"  # remplacé par la fabrication automatique sur GitHub" -Encoding utf8
+          "VERSION=$v" >> $env:GITHUB_ENV
+          Write-Host "Version $v"
+
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y }
+
+      - name: Python
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          .venv\Scripts\python -m pip install -q --upgrade pip
+          .venv\Scripts\python -m pip install -q PySide6-Essentials PySide6-Addons pyaudiowpatch numpy pillow pyinstaller faster-whisper
+      - name: ffmpeg
+        shell: pwsh
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          Invoke-WebRequest "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-gpl-9.1.zip" -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath tools-ffmpeg
+          $f = (Get-ChildItem tools-ffmpeg -Recurse -Filter ffmpeg.exe | Select-Object -First 1).FullName
+          "FFMPEG=$f" >> $env:GITHUB_ENV
+
+      - name: Fabrication
+        shell: pwsh
+        run: .\build.ps1 -Ffmpeg $env:FFMPEG
+
+      - name: Publication
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem installer\Output\*.exe | Select-Object -First 1
+          if (-not $exe) { throw "installeur introuvable" }
+          $notes = git log -1 --format=%B
+          gh release create "v$env:VERSION" $exe.FullName --target $env:GITHUB_SHA --title "Bobine $env:VERSION" --notes "$notes"
