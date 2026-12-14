@@ -22,6 +22,7 @@ $iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFile
 if (-not $iscc) { throw "Inno Setup 6 introuvable" }
 
 & $py -m pip install -q pyinstaller
+& $py assets\build_icon.py
 
 & $py assets\build_sounds.py
 

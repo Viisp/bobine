@@ -58,7 +58,7 @@ jobs:
         run: |
           python -m venv .venv
           .venv\Scripts\python -m pip install -q --upgrade pip
-          .venv\Scripts\python -m pip install -q PySide6-Essentials PySide6-Addons pyaudiowpatch numpy pillow pyinstaller faster-whisper
+          .venv\Scripts\python -m pip install -q PySide6-Essentials PySide6-Addons pyaudiowpatch numpy pillow scipy pyinstaller faster-whisper
       - name: ffmpeg
         shell: pwsh
         run: |
