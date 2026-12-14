@@ -491,40 +491,6 @@ class Preview(QWidget):
         self.update()
         self.box_moved.emit()
 
-    def _drag_item(self, pos):
-        _k, kind, i, edge, x0, snap = self._drag
-        dt = (pos.x() - x0) / max(1, self.width() - 2 * self.PAD) * self.view_len
-        pr, d = self.project, self.duration
-        if kind in ("fx", "text"):
-            item = (pr.fx if kind == "fx" else pr.texts)[i]
-            a, b = snap["a"], snap["b"]
-            if edge == "m":
-                dt = min(max(dt, -a), d - b)
-                item["a"], item["b"] = round(a + dt, 3), round(b + dt, 3)
-            elif edge == "l":
-                item["a"] = round(min(max(0.0, a + dt), b - 0.2), 3)
-            else:
-                item["b"] = round(max(min(d, b + dt), a + 0.2), 3)
-        else:
-            m = pr.music[i]
-            at, ln, trim = float(snap["at"]), float(snap["len"]), float(snap.get("trim", 0))
-            flen = float(snap.get("file_len") or 1e9)
-            total = pr.out_len(d)
-            src_a = pr.to_src(at, d)
-            if edge == "m":
-                m["at"] = round(min(max(0.0, pr.to_out(src_a + dt, d)), max(0.0, total - 0.2)), 3)
-            elif edge == "r":
-                end = pr.to_out(pr.to_src(at + ln, d) + dt, d)
-                m["len"] = round(min(max(0.3, end - at), flen - trim), 3)
-            else:
-                new_at = min(max(0.0, pr.to_out(src_a + dt, d)), at + ln - 0.3)
-                delta = new_at - at
-                if trim + delta < 0:
-                    delta = -trim
-                    new_at = at + delta
-                m["at"], m["trim"], m["len"] = round(new_at, 3), round(trim + delta, 3), round(ln - delta, 3)
-        self.update()
-
     def mouseReleaseEvent(self, e):
         self._drag = None
         self.setCursor(Qt.OpenHandCursor if self.tiktok else Qt.ArrowCursor)
@@ -892,6 +858,40 @@ class Timeline(QWidget):
         self._drag = None
         if was_cue:
             self.changed.emit()
+
+    def _drag_item(self, pos):
+        _k, kind, i, edge, x0, snap = self._drag
+        dt = (pos.x() - x0) / max(1, self.width() - 2 * self.PAD) * self.view_len
+        pr, d = self.project, self.duration
+        if kind in ("fx", "text"):
+            item = (pr.fx if kind == "fx" else pr.texts)[i]
+            a, b = snap["a"], snap["b"]
+            if edge == "m":
+                dt = min(max(dt, -a), d - b)
+                item["a"], item["b"] = round(a + dt, 3), round(b + dt, 3)
+            elif edge == "l":
+                item["a"] = round(min(max(0.0, a + dt), b - 0.2), 3)
+            else:
+                item["b"] = round(max(min(d, b + dt), a + 0.2), 3)
+        else:
+            m = pr.music[i]
+            at, ln, trim = float(snap["at"]), float(snap["len"]), float(snap.get("trim", 0))
+            flen = float(snap.get("file_len") or 1e9)
+            total = pr.out_len(d)
+            src_a = pr.to_src(at, d)
+            if edge == "m":
+                m["at"] = round(min(max(0.0, pr.to_out(src_a + dt, d)), max(0.0, total - 0.2)), 3)
+            elif edge == "r":
+                end = pr.to_out(pr.to_src(at + ln, d) + dt, d)
+                m["len"] = round(min(max(0.3, end - at), flen - trim), 3)
+            else:
+                new_at = min(max(0.0, pr.to_out(src_a + dt, d)), at + ln - 0.3)
+                delta = new_at - at
+                if trim + delta < 0:
+                    delta = -trim
+                    new_at = at + delta
+                m["at"], m["trim"], m["len"] = round(new_at, 3), round(trim + delta, 3), round(ln - delta, 3)
+        self.update()
 
     def mouseDoubleClickEvent(self, e):
         n, _ = self._cue_at(e.position())
