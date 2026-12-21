@@ -266,8 +266,11 @@ def _zoom_chain(a, b, fx, size, punch):
         zterm.append("0.25*clip(1-t/0.3,0,1)")
     z = "+".join(zterm)
     cx, cy = "+".join(xterm), "+".join(yterm)
-    return [f"scale=w='2*trunc(iw*({z})/2)':h='2*trunc(ih*({z})/2)':eval=frame",
-            f"crop=w={w}:h={h}:x='clip(({cx})*in_w-{w}/2,0,in_w-{w})':y='clip(({cy})*in_h-{h}/2,0,in_h-{h})'"]
+    # crop garde pour in_w / in_h la taille du tout début (pas celle de l'image agrandie) : on la recalcule ici,
+    # sinon tous les zooms partent en haut à gauche
+    zw, zh = f"2*trunc({w}*({z})/2)", f"2*trunc({h}*({z})/2)"
+    return [f"scale=w='{zw}':h='{zh}':eval=frame",
+            f"crop=w={w}:h={h}:x='clip(({cx})*{zw}-{w}/2,0,{zw}-{w})':y='clip(({cy})*{zh}-{h}/2,0,{zh}-{h})'"]
 
 
 def _look_chain(a, b, fx):
@@ -284,6 +287,39 @@ def _trans_at(t, trans):
         if abs(float(k) - t) < 0.02:
             return v
     return None
+
+
+def group_overlays(items):
+    """Émojis [(png, x, y, taille, début, fin)] : le même au même endroit n'est posé qu'une fois, avec tous ses moments
+    (une longue vidéo a des centaines d'émojis, et chaque image posée ralentit l'export)."""
+    groups = {}
+    for png, x, y, size, a, b in items:
+        groups.setdefault((png, int(round(x)), int(round(y)), int(round(size))), []).append((a, b))
+    return [(*k, t[0][0], t[-1][1], {"times": t}) for k, t in groups.items()]
+
+
+GRAPH_MAX = 20000         # au-delà, les filtres passent par un fichier : Windows refuse une commande de plus de 32 767 caractères
+
+
+def graph_option(ff):
+    """Option de ffmpeg pour lire les filtres dans un fichier (elle a changé de nom avec ffmpeg 7)."""
+    try:
+        r = subprocess.run([ff, "-version"], capture_output=True, text=True, timeout=20, creationflags=NO_WINDOW,
+                           encoding="utf-8", errors="replace")
+        m = re.match(r"ffmpeg version n?(\d+)\.", r.stdout)
+    except (OSError, subprocess.SubprocessError):
+        m = None
+    return "-filter_complex_script" if m and int(m.group(1)) < 7 else "-/filter_complex"
+
+
+def shorten(cmd, folder):
+    """Commande trop longue : filtres écrits dans folder/filtres.txt."""
+    i = cmd.index("-filter_complex") if "-filter_complex" in cmd else -1
+    if i < 0 or len(cmd[i + 1]) <= GRAPH_MAX:
+        return cmd
+    path = Path(folder, "filtres.txt")
+    path.write_text(cmd[i + 1], encoding="utf-8")
+    return cmd[:i] + [graph_option(cmd[0]), str(path)] + cmd[i + 2:]
 
 
 def edit_command(ff, src, keep, dst, enc="libx264", box=None, ass=False, audio=True, overlays=(), extra=None):
@@ -369,8 +405,8 @@ def edit_command(ff, src, keep, dst, enc="libx264", box=None, ass=False, audio=T
             ins += ["-i", png]
             parts.append(f"[{k0 + k}:v]scale={s_}:{h_},format=rgba[e{k}]")
             eof = ""
-        parts.append(f"[o{k}][e{k}]overlay=x={int(round(x))}:y={int(round(y))}{eof}:"
-                     f"enable='between(t,{ta:.3f},{tb:.3f})'[o{k + 1}]")
+        when = "+".join(f"between(t,{p:.3f},{q:.3f})" for p, q in opt.get("times") or [(ta, tb)])
+        parts.append(f"[o{k}][e{k}]overlay=x={int(round(x))}:y={int(round(y))}{eof}:enable='{when}'[o{k + 1}]")
     vout = f"[o{len(overlays)}]"
     total = sum((b - a) / r for a, b, r in keep)
     # son : la vidéo (volume) + musiques (fondus, baisse sous la voix)
@@ -455,13 +491,18 @@ class Export(QObject):
             Path(self.cwd, "subs.ass").write_text(self.ass, encoding="utf-8")
             shutil.copytree(self.fonts, Path(self.cwd, "fonts"))
         self.dst = out_path(self.src, self.suffix)
-        return edit_command(ff, self.src, self.keep, self.dst, enc, self.box, bool(self.ass), self.audio,
-                            self.overlays, self.extra)
+        cmd = edit_command(ff, self.src, self.keep, self.dst, enc, self.box, bool(self.ass), self.audio,
+                           self.overlays, self.extra)
+        if self.cwd is None and sum(map(len, cmd)) > GRAPH_MAX:
+            self.cwd = tempfile.mkdtemp(prefix="cadre-st-")
+        return shorten(cmd, self.cwd) if self.cwd else cmd
 
     def _attempt(self, cmd):
         log("montage : " + " ".join(f'"{a}"' if " " in a else a for a in cmd[1:]))
         self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NO_WINDOW,
                                      cwd=self.cwd)
+        if self.cancelled:                           # annulé pendant le lancement : cancel() n'avait encore rien à arrêter
+            self.proc.kill()
         errors = []
         threading.Thread(target=lambda: errors.extend(l.decode("utf-8", "replace").strip() for l in self.proc.stderr),
                          daemon=True).start()
@@ -474,14 +515,29 @@ class Export(QObject):
         return self.proc.returncode == 0 and os.path.exists(self.dst) and os.path.getsize(self.dst) > 1000, errors
 
     def _work(self, ff):
+        try:
+            self._export(ff)
+        except Exception as e:                       # disque plein, dossier protégé… : le dire, sans rester sur « en cours »
+            log(f"montage échoué : {type(e).__name__} : {e}")
+            self._clean()
+            self._remove()
+            if not self.cancelled:
+                self.failed.emit(str(e) or type(e).__name__)
+
+    def _clean(self):
+        if self.cwd:
+            shutil.rmtree(self.cwd, ignore_errors=True)
+
+    def _export(self, ff):
         enc = detect_encoder()
+        if self.cancelled:                           # « Annuler » avant même le départ de ffmpeg
+            return
         ok, errors = self._attempt(self._command(ff, enc))
         if not ok and not self.cancelled and is_hw(enc):          # carte occupée ou pilote capricieux : le processeur prend le relais
             log(f"montage : échec avec {enc}, nouvel essai sur le processeur : {' '.join(errors)[-300:]}")
             self._remove()
             ok, errors = self._attempt(self._command(ff, "libx264"))
-        if self.cwd:
-            shutil.rmtree(self.cwd, ignore_errors=True)
+        self._clean()
         if self.cancelled:
             self._remove()
             return

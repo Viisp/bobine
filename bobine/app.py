@@ -81,7 +81,7 @@ def run():
     tray.setToolTip("Bobine")
     recorder = Recorder(cfg)
     replay = Replay(cfg)
-    state = {"overlay": None, "restore": False, "rec_restore": False}
+    state = {"overlay": None, "restore": False, "rec_restore": False, "rec_asked": -10.0}
     rec_ui = {"frame": None, "bar": None, "live": None, "region": None, "box": None}
     montages = {}
 
@@ -109,6 +109,7 @@ def run():
         state["overlay"] = None
         if action == "record":                           # choix de la zone à filmer terminé
             rect, scale = image
+            state["rec_asked"] = time.monotonic()
             QTimer.singleShot(150, lambda: start_recording(rect, scale, frame=True))
             return
         if action == "cancel" and state["rec_restore"]:
@@ -123,13 +124,14 @@ def run():
     def toggle_recording():
         if recorder.active:
             stop_recording()
-        elif state["overlay"] is None:
-            begin_recording()
+        elif state["overlay"] is None and time.monotonic() - state["rec_asked"] > 1.0:
+            begin_recording()                            # double appui : le premier est encore en train de démarrer
 
     def begin_recording():
         if not ffmpeg_path():
             tray.showMessage("Enregistrement indisponible", "ffmpeg est introuvable.", QSystemTrayIcon.Warning, 5000)
             return
+        state["rec_asked"] = time.monotonic()
         state["rec_restore"] = False                     # Bobine reste ouvert : visible à l'écran, jamais dans la vidéo
         exclude_from_capture(win)
         target = cfg["rec_target"]
@@ -281,6 +283,8 @@ def run():
 
     def discard_recording():
         """Bouton corbeille de la barre : arrête et jette la vidéo (dans la corbeille Windows, donc récupérable)."""
+        if not recorder.active:                          # déjà arrêté : ne pas jeter la prochaine vidéo
+            return
         state["discard"] = True
         stop_recording()
 
@@ -576,6 +580,8 @@ def run():
             cfg.set("keys", keys)
             win.settings.key_result(action, True, "")
             refresh_texts()
+            for ed in montages.values():
+                ed.apply_shortcuts()
             return
         text = label_for(vk, mods)
         if (mods, vk) in shortcuts.RESERVED:

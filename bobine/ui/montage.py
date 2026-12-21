@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QStyledItemDelegate, QFrame, Q
 
 from .. import subs, system
 from ..config import ASSETS, log
-from ..montage import SPLIT_BORDER, WAVE_RATE, Export, find_camera, wave_peaks, crop_box, region_box, silences, split_heights, video_size
+from ..montage import SPLIT_BORDER, WAVE_RATE, Export, find_camera, group_overlays, wave_peaks, crop_box, region_box, silences, split_heights, video_size
 from ..recorder import media_duration, video_frame
 from . import icons
 from .theme import C
@@ -1473,6 +1473,14 @@ class MontageWindow(QWidget):
     def _restore(self, snap):
         self.project.restore(snap)
         self._last_push = 0.0
+        kind, i = self.bar.sel_item                  # panneau ouvert : ses réglages visaient l'élément d'avant
+        if kind:
+            n = len({"fx": self.project.fx, "text": self.project.texts, "music": self.project.music,
+                     "media": self.project.media}[kind])
+            if i < n:
+                self._item_selected(kind, i)
+            else:
+                self._close_inspector()
         self._sync_controls()
         self.apply_btn.hide()
         self.bar.sel_seg = None
@@ -1481,12 +1489,11 @@ class MontageWindow(QWidget):
         self._save_timer.start()
 
     def _save(self):
-        if self.project.words or self.project.splits or self.project.removed or self.project.music \
-                or self.project.voice != 1.0:
-            try:
-                self.project.save(self.path)
-            except OSError as e:
-                log(f"montage : sauvegarde impossible : {e}")
+        """Appelé seulement après une modification : tout ce qui se règle ici est gardé, retour à zéro compris."""
+        try:
+            self.project.save(self.path)
+        except OSError as e:
+            log(f"montage : sauvegarde impossible : {e}")
 
     def generate(self):
         if self.transcriber is not None:
@@ -2055,6 +2062,7 @@ class MontageWindow(QWidget):
             r = self.project.rate_at(t)
             if abs(self.player.playbackRate() - r) > 0.01:
                 self.player.setPlaybackRate(r)
+            self.audio.setVolume(max(0.0, min(1.0, self.project.voice)))
         self._sync_music(t, playing)
         self.preview.t = t
         self.preview.update()
@@ -2177,9 +2185,9 @@ class MontageWindow(QWidget):
             if fr:
                 self.preview.set_camera_hint(fr)
                 self.preview.update()
-                self.status.setText("Caméra trouvée. Tu peux encore déplacer le cadre du haut.")
+                self.status.setText("Caméra trouvée et placée en haut.")
             else:
-                self.status.setText("Caméra pas trouvée : glisse le cadre du haut sur ta caméra.")
+                self.status.setText("Caméra pas trouvée dans cette vidéo.")
         job.done.connect(found)
         threading.Thread(target=lambda: job.done.emit(find_camera(self.path, dur)), daemon=True).start()
 
@@ -2242,7 +2250,7 @@ class MontageWindow(QWidget):
                         opt.update(video=True, trim=float(m.get("trim", 0.0)) + pa - ps[0][0])
                     media_ov.append((m["path"], x, y, mw, pa, pb, opt))
         extra = dict(fx=pr.fx, trans=pr.trans, music=pr.music, voice=pr.voice, size=self.preview.src_size)
-        self.export = Export(self.path, keep, box, ass, subs.FONTS, overlays=overlays[:60] + media_ov, extra=extra)
+        self.export = Export(self.path, keep, box, ass, subs.FONTS, overlays=group_overlays(overlays)[:150] + media_ov, extra=extra)
         self.export.progress.connect(lambda v: self.progress.set_value(v * 100))
         self.export.done.connect(self._done)
         self.export.failed.connect(lambda m: self._export_end(f"Échec : {m}"))

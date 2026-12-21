@@ -3,6 +3,7 @@ Aucune interface ici. La même mise en page sert à l'aperçu (QPainter) et à l
 ce qu'on voit dans la fenêtre est ce qui sort dans la vidéo."""
 import copy
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -172,7 +173,8 @@ class Project:
         return n, total
 
     def move_split(self, old, new):
-        """Déplace un coup de ciseau (et les bords des morceaux enlevés qui le touchent)."""
+        """Déplace un coup de ciseau (avec sa transition et les bords des morceaux enlevés qui le touchent)."""
+        self.trans = {f"{new:.3f}" if abs(float(k) - old) < 0.02 else k: v for k, v in self.trans.items()}
         self.splits = sorted(new if abs(x - old) < 1e-6 else x for x in self.splits)
         self.removed = merge([[new if abs(a - old) < 1e-6 else a, new if abs(b - old) < 1e-6 else b]
                               for a, b in self.removed if (new if abs(b - old) < 1e-6 else b) - (new if abs(a - old) < 1e-6 else a) > 1e-3])
@@ -299,7 +301,10 @@ class Project:
         d = dict(words=[[w.t, round(w.s, 3), round(w.e, 3)] + ([w.o or None, True] if w.br else [w.o] if w.o else [])
                         for w in self.words],
                  **{f: getattr(self, f) for f in self.FIELDS})
-        self.path_for(video).write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+        p = self.path_for(video)
+        part = p.with_name(p.name + ".tmp")              # écrit à côté puis échangé : jamais de projet à moitié écrit
+        part.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+        os.replace(part, p)
 
     @classmethod
     def load(cls, video):
