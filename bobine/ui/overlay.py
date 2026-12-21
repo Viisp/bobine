@@ -275,6 +275,7 @@ class Overlay(QWidget):
         pos = self._clamp(e.position().toPoint())
         if e.button() == Qt.RightButton:
             if self.sel:
+                self.mode, self.lens = None, None        # clic droit en plein tracé : le geste en cours s'arrête aussi
                 self._clear_selection()
             else:
                 self.finish("cancel")
@@ -357,6 +358,8 @@ class Overlay(QWidget):
     def mouseDoubleClickEvent(self, e):
         if self.sel and self.tool == "select" and self.sel.contains(e.position().toPoint()):
             self.finish("record" if self.record_mode else "copy")
+        else:                                            # deux clics rapides (numéros 1, 2…) : le second compte aussi
+            self.mousePressEvent(e)
 
     def _lens_hit(self, pos, any_tool=False):
         """Loupe sous le curseur : (élément, "move" au centre ou "size" sur le bord), sinon (None, None)."""

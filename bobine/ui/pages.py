@@ -163,7 +163,7 @@ class DropZone(QFrame):
         t.setStyleSheet("font-size: 28px; font-weight: 600; background: transparent;")
         t.setAlignment(Qt.AlignCenter)
         lay.addWidget(t)
-        d = label("Glisse une vidéo ici. Coupes, blancs enlevés, vertical et sous-titres en quelques secondes.", "muted")
+        d = label("Glisse une vidéo ici. Coupes, musique, zooms, vertical et sous-titres au même endroit.", "muted")
         d.setAlignment(Qt.AlignCenter)
         lay.addWidget(d)
         lay.addSpacing(10)
