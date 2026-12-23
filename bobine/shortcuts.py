@@ -1,6 +1,6 @@
 """Raccourcis de Bobine, tous réglables (comme OBS). Aucun raccourci global par défaut : c'est à chacun de choisir.
-Les raccourcis « Montage » ne marchent que dans la fenêtre Montage ; S (couper), Espace (lecture) et Suppr y sont mis
-d'office, comme dans tous les logiciels de montage. Ctrl + C / V / X / Z / Y / A restent réservés."""
+Les raccourcis « Montage » ne marchent que dans la fenêtre Montage ; S (couper), Espace (lecture), Suppr, les flèches
+(image par image), Début, Fin, Ctrl + D et Ctrl + 0 y sont mis d'office, comme dans tous les logiciels de montage. Ctrl + C / V / X / Z / Y / A restent réservés."""
 
 # (clé, nom affiché, groupe, global ?)
 ACTIONS = [
@@ -15,7 +15,14 @@ ACTIONS = [
     ("last_montage", "Monter la dernière vidéo", "Bobine", True),
     ("m_play", "Lecture / pause", "Montage", False),
     ("m_split", "Couper ici (ciseau)", "Montage", False),
-    ("m_remove", "Enlever / remettre le morceau", "Montage", False),
+    ("m_remove", "Supprimer ce qui est choisi", "Montage", False),
+    ("m_prev", "Image précédente", "Montage", False),
+    ("m_next", "Image suivante", "Montage", False),
+    ("m_start", "Aller au début", "Montage", False),
+    ("m_end", "Aller à la fin", "Montage", False),
+    ("m_dup", "Dupliquer le bloc choisi", "Montage", False),
+    ("m_fit", "Voir toute la timeline", "Montage", False),
+    ("m_snap", "Aimant oui / non", "Montage", False),
     ("m_back", "Reculer de 5 secondes", "Montage", False),
     ("m_fwd", "Avancer de 5 secondes", "Montage", False),
     ("m_export", "Exporter", "Montage", False),
@@ -29,6 +36,12 @@ DEFAULTS = {
     "m_play": {"vk": 0x20, "mods": 0, "seq": "Space", "label": "Espace"},
     "m_split": {"vk": 0x53, "mods": 0, "seq": "S", "label": "S"},
     "m_remove": {"vk": 0x2E, "mods": 0, "seq": "Del", "label": "Suppr"},
+    "m_prev": {"vk": 0x25, "mods": 0, "seq": "Left", "label": "Gauche"},
+    "m_next": {"vk": 0x27, "mods": 0, "seq": "Right", "label": "Droite"},
+    "m_start": {"vk": 0x24, "mods": 0, "seq": "Home", "label": "Début"},
+    "m_end": {"vk": 0x23, "mods": 0, "seq": "End", "label": "Fin"},
+    "m_dup": {"vk": 0x44, "mods": 0x2, "seq": "Ctrl+D", "label": "Ctrl + D"},
+    "m_fit": {"vk": 0x30, "mods": 0x2, "seq": "Ctrl+0", "label": "Ctrl + 0"},
 }
 RESERVED = {(0x2, ord(c)) for c in "CVXZYA"}        # Ctrl + C, V, X, Z, Y, A
 OLD_KEYS = {"rec": "rec_hotkey", "replay": "replay_hotkey", "preview": "preview_hotkey"}   # avant les raccourcis libres

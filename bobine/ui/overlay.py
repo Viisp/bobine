@@ -132,7 +132,7 @@ class Overlay(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(QPen(QColor(C.line2), 1))
         p.setBrush(QColor(C.surface))
-        p.drawRoundedRect(r, 6, 6)
+        p.drawRoundedRect(r, 5, 5)
         p.setPen(QColor(C.t1))
         p.drawText(r, Qt.AlignCenter, text)
 
@@ -197,7 +197,7 @@ class Overlay(QWidget):
         p.drawRect(info.x() + 8, info.y() + 9, 16, 16)
         p.setPen(QColor(C.t1))
         f = p.font()
-        f.setPixelSize(11)
+        f.setPixelSize(12)
         p.setFont(f)
         gx, gy = pos.x() + self.virt.x(), pos.y() + self.virt.y()
         p.drawText(QRect(info.x() + 30, info.y() + 2, size - 34, 16), Qt.AlignVCenter, f"{gx}, {gy}")

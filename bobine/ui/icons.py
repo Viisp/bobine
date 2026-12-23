@@ -48,6 +48,23 @@ PATHS = {
     "stop": '<rect x="6" y="6" width="12" height="12" rx="2"/>',
     "scan": '<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/>',
     "keyboard": '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10"/>',
+    "mic": '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/>',
+    "replay": '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7.5V12l3 2"/>',
+    "speed": '<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
+    "transition": '<path d="M3 5l8 7-8 7Z"/><path d="M21 5l-8 7 8 7Z"/>',
+    "effect": '<circle cx="12" cy="12" r="9"/><path d="M12 3v18"/><path d="M12 8h7.5M12 12h9M12 16h7.5"/>',
+    "media": '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 8v8M8 12h8"/>',
+    "magnet": '<path d="M5 3v8a7 7 0 0 0 14 0V3h-4v8a3 3 0 0 1-6 0V3Z"/><path d="M5 7h4M15 7h4"/>',
+    "eye": '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+    "eye-off": '<path d="M9.9 5.2A10.4 10.4 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-2.2 3M6.6 6.7A16.6 16.6 0 0 0 2 12s3.6 7 10 7a10 10 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="m2 2 20 20"/>',
+    "gaps": '<path d="M3 5v14M21 5v14"/><path d="M6 12h4M8 10l2 2-2 2M18 12h-4M16 10l-2 2 2 2"/>',
+    "align-left": '<path d="M4 6h16M4 12h10M4 18h13"/>',
+    "align-center": '<path d="M4 6h16M7 12h10M5.5 18h13"/>',
+    "align-right": '<path d="M4 6h16M10 12h10M7 18h13"/>',
+    "minus": '<path d="M5 12h14"/>',
+    "plus": '<path d="M5 12h14M12 5v14"/>',
+    "chevron-right": '<path d="m9 6 6 6-6 6"/>',
+    "more": '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
 }
 
 

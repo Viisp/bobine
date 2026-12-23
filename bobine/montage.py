@@ -39,6 +39,54 @@ def video_size(path):
     return parse_size(probe(path))
 
 
+def video_fps(path):
+    """Images par seconde (30 si on ne sait pas) : sert à avancer image par image."""
+    m = re.search(r"Video:.*?(\d+(?:\.\d+)?) fps", probe(path))
+    v = float(m.group(1)) if m else 0.0
+    return v if 1.0 <= v <= 1000.0 else 30.0
+
+
+def video_thumb(path, t, height=88):
+    """Petite image de la vidéo au temps t (octets BMP), pour la timeline, ou None."""
+    ff = ffmpeg_path()
+    if not ff:
+        return None
+    try:
+        r = subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-ss", f"{max(0.0, t):.3f}", "-i", str(path), "-an",
+                            "-frames:v", "1", "-vf", f"scale=-2:{height}", "-f", "image2pipe", "-vcodec", "bmp", "-"],
+                           capture_output=True, timeout=20, creationflags=NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout or None
+
+
+LUT_N = 64              # couleurs par canal dans la table d'un effet
+
+
+def look_table(look):
+    """Table de couleurs d'un effet, calculée par ffmpeg avec le même filtre que l'export : l'aperçu montre donc les
+    vraies couleurs. Renvoie un tableau numpy (LUT_N ** 3,) de pixels 0xFFRRGGBB, ou None."""
+    import numpy as np
+    from .subs import LOOKS
+    ff = ffmpeg_path()
+    if not ff or look not in LOOKS:
+        return None
+    n = LUT_N
+    v = (np.arange(n) * 255 // (n - 1)).astype(np.uint8)
+    rgb = np.stack(np.meshgrid(v, v, v, indexing="ij"), -1).reshape(n * 8, n * 8, 3)      # 512 x 512
+    try:
+        r = subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s",
+                            f"{n * 8}x{n * 8}", "-i", "-", "-vf", f"format=yuv444p,{LOOKS[look][1]},format=rgb24",
+                            "-frames:v", "1", "-f", "rawvideo", "-"], input=rgb.tobytes(), capture_output=True,
+                           timeout=30, creationflags=NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if len(r.stdout) != n ** 3 * 3:
+        return None
+    o = np.frombuffer(r.stdout, np.uint8).reshape(-1, 3).astype(np.uint32)
+    return 0xFF000000 | o[:, 0] << 16 | o[:, 1] << 8 | o[:, 2]
+
+
 def has_audio(path):
     return bool(re.search(r"Stream #.*Audio:", probe(path)))
 
@@ -187,6 +235,16 @@ def out_path(src, suffix):
     return str(path)
 
 
+def free_path(path):
+    """Ce chemin, ou le même avec un numéro si le fichier existe déjà (jamais d'écrasement)."""
+    p = Path(path)
+    n = 2
+    while p.exists():
+        p = Path(path).with_name(f"{Path(path).stem} {n}{Path(path).suffix}")
+        n += 1
+    return str(p)
+
+
 def _ts(t):
     return f"{max(0.0, t):.3f}"
 
@@ -289,6 +347,50 @@ def _trans_at(t, trans):
     return None
 
 
+def keep_trans(keep, trans):
+    """(transition à l'entrée, transition à la sortie) de chaque morceau gardé. Une transition est notée sur un coup de
+    ciseau : quand un morceau a été enlevé à cet endroit, elle peut être sur l'un ou l'autre bord."""
+    out, n = [], len(keep)
+    for i, k in enumerate(keep):
+        a, b = k[0], k[1]
+        before = _trans_at(a, trans) if i > 0 else None
+        after = _trans_at(b, trans) if i < n - 1 else None
+        if i > 0 and before is None and keep[i - 1][1] < a - 0.02:
+            before = _trans_at(keep[i - 1][1], trans)
+        if i < n - 1 and after is None and keep[i + 1][0] > b + 0.02:
+            after = _trans_at(keep[i + 1][0], trans)
+        out.append((before, after))
+    return out
+
+
+def trans_state(t, keep, trans):
+    """Ce que les transitions font à l'image au temps t (vidéo d'origine), pour l'aperçu :
+    (couleur "black" | "white" | None, opacité 0..1, agrandissement)."""
+    if not trans:
+        return None, 0.0, 1.0
+    for (a, b, r), (before, after) in zip(keep, keep_trans(keep, trans)):
+        if not a <= t < b:
+            continue
+        d = min(TRANS_D * r, (b - a) / 2)
+        if before in ("fade", "flash") and t - a < d:
+            return "black" if before == "fade" else "white", 1 - (t - a) / d, 1.0
+        if after in ("fade", "flash") and b - t < d:
+            return "black" if after == "fade" else "white", 1 - (b - t) / d, 1.0
+        if before == "zoom" and t - a < 0.3:
+            return None, 0.0, 1 + 0.25 * (1 - (t - a) / 0.3)
+    return None, 0.0, 1.0
+
+
+def music_gain(m, at):
+    """Volume 0..1 d'une musique, at secondes après son début (fondus compris, comme à l'export)."""
+    ln, g = float(m["len"]), 1.0
+    if m.get("fade_in"):
+        g = min(g, at / max(0.01, min(1.5, ln / 3)))
+    if m.get("fade_out"):
+        g = min(g, (ln - at) / max(0.01, min(2.0, ln / 3)))
+    return max(0.0, min(1.0, g)) * float(m.get("vol", 0.6))
+
+
 def group_overlays(items):
     """Émojis [(png, x, y, taille, début, fin)] : le même au même endroit n'est posé qu'une fois, avec tous ses moments
     (une longue vidéo a des centaines d'émojis, et chaque image posée ralentit l'export)."""
@@ -322,19 +424,21 @@ def shorten(cmd, folder):
     return cmd[:i] + [graph_option(cmd[0]), str(path)] + cmd[i + 2:]
 
 
-def edit_command(ff, src, keep, dst, enc="libx264", box=None, ass=False, audio=True, overlays=(), extra=None):
+def edit_command(ff, src, keep, dst, enc="libx264", box=None, ass=False, audio=True, overlays=(), extra=None,
+                 quality="high", fps=None):
     """Commande ffmpeg du montage. keep : parties gardées [(début, fin)] ou [(début, fin, vitesse)] ; box : cadre 9:16
     (x, y, w, h) à agrandir en 1080x1920, {"cam", "game", "top"} (Caméra + jeu) ou "youtube" (1920x1080) ;
     ass : incruster subs.ass (dossier de travail de ffmpeg, polices dans ./fonts) ; overlays : images posées par-dessus
     (émojis) [(png, x, y, taille, début, fin)], temps de la vidéo finale ; extra : {fx, trans, music, voice, size}
     (effets, transitions, musiques, volume de la vidéo, taille de la vidéo d'origine).
+    quality : light | normal | high | max ; fps : images par seconde (None = comme la vidéo).
     Une seule partie qui commence au début, sans rien d'autre : simple copie (instantané, sans perte)."""
     extra = extra or {}
     fx, trans, music = extra.get("fx") or [], extra.get("trans") or {}, extra.get("music") or []
     voice, size = float(extra.get("voice", 1.0)), extra.get("size")
     keep = [(k[0], k[1], k[2] if len(k) > 2 else 1.0) for k in keep]
     base = [ff, "-hide_banner", "-y", "-nostats", "-progress", "pipe:1", "-loglevel", "error"]
-    enc_args = [*encoder_args(enc, "h264", "high"), "-pix_fmt", "yuv420p"]
+    enc_args = [*encoder_args(enc, "h264", quality), "-pix_fmt", "yuv420p"]
     aud = ["-c:a", "aac", "-b:a", "192k"]
     tail = ["-movflags", "+faststart", dst]
     post = []
@@ -348,8 +452,10 @@ def edit_command(ff, src, keep, dst, enc="libx264", box=None, ass=False, audio=T
         post.append(f"crop={w}:{h}:{x}:{y},scale={TIKTOK_W}:{TIKTOK_H}:flags=lanczos,setsar=1")
     if ass:
         post.append("subtitles=subs.ass:fontsdir=fonts")
+    if fps:
+        post.append(f"fps={float(fps):g}")
     zoomy = any(f["kind"] == "zoom" for f in fx) or "zoom" in trans.values()
-    plain = not post and not overlays and not fx and not trans and not music and abs(voice - 1.0) < 1e-6
+    plain = quality in ("high", "max") and not post and not overlays and not fx and not trans and not music and abs(voice - 1.0) < 1e-6
     if len(keep) == 1 and keep[0][0] <= COPY_TOLERANCE and keep[0][2] == 1.0 and plain:
         a, b, _r = keep[0]
         return base + ["-i", src, "-t", _ts(b - a), "-map", "0", "-c", "copy", "-movflags", "+faststart", dst]
@@ -358,13 +464,9 @@ def edit_command(ff, src, keep, dst, enc="libx264", box=None, ass=False, audio=T
 
     parts, labels = [], ""
     n = len(keep)
+    edges = keep_trans(keep, trans)
     for i, (a, b, r) in enumerate(keep):
-        before = _trans_at(a, trans) if i > 0 else None              # transition à l'entrée de ce morceau
-        after = _trans_at(b, trans) if i < n - 1 else None
-        if i > 0 and before is None and keep[i - 1][1] < a - 0.02:   # coupe d'un morceau enlevé : clé sur l'un des bords
-            before = _trans_at(keep[i - 1][1], trans)
-        if i < n - 1 and after is None and keep[i + 1][0] > b + 0.02:
-            after = _trans_at(keep[i + 1][0], trans)
+        before, after = edges[i]
         L = b - a
         v = [f"trim=start={_ts(a)}:end={_ts(b)}", "setpts=PTS-STARTPTS"]
         if size:
@@ -463,13 +565,16 @@ class Export(QObject):
     done = Signal(str)
     failed = Signal(str)
 
-    def __init__(self, src, keep, box=None, ass=None, fonts=None, suffix=None, overlays=(), extra=None):
+    def __init__(self, src, keep, box=None, ass=None, fonts=None, suffix=None, overlays=(), extra=None,
+                 dst=None, quality="high", fps=None):
         """keep : parties gardées ; ass : texte du fichier de sous-titres ; fonts : dossier des polices ;
-        extra : effets, transitions, musiques (voir edit_command)."""
+        extra : effets, transitions, musiques ; quality, fps (voir edit_command) ; dst : fichier voulu (un numéro s'ajoute
+        s'il existe déjà), sinon à côté de la vidéo."""
         super().__init__()
         self.src, self.keep, self.box, self.ass, self.fonts = src, list(keep), box, ass, fonts
         self.overlays = list(overlays)
         self.extra = extra or {}
+        self.want, self.quality, self.fps = dst, quality, fps
         self.suffix = suffix or ("YouTube" if box == "youtube" else "TikTok" if box else "montage" if self.extra.get("fx")
                                  or self.extra.get("music") or ass else "coupé")
         self.total = max(0.1, sum((k[1] - k[0]) / (k[2] if len(k) > 2 else 1.0) for k in self.keep))
@@ -490,9 +595,10 @@ class Export(QObject):
             self.cwd = tempfile.mkdtemp(prefix="cadre-st-")
             Path(self.cwd, "subs.ass").write_text(self.ass, encoding="utf-8")
             shutil.copytree(self.fonts, Path(self.cwd, "fonts"))
-        self.dst = out_path(self.src, self.suffix)
+        self.dst = free_path(self.want) if self.want else out_path(self.src, self.suffix)
+        Path(self.dst).parent.mkdir(parents=True, exist_ok=True)
         cmd = edit_command(ff, self.src, self.keep, self.dst, enc, self.box, bool(self.ass), self.audio,
-                           self.overlays, self.extra)
+                           self.overlays, self.extra, self.quality, self.fps)
         if self.cwd is None and sum(map(len, cmd)) > GRAPH_MAX:
             self.cwd = tempfile.mkdtemp(prefix="cadre-st-")
         return shorten(cmd, self.cwd) if self.cwd else cmd

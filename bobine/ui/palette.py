@@ -67,11 +67,11 @@ class Palette(QWidget):
         self.panel = QFrame(self)
         self.panel.setObjectName("palette")
         self.panel.setStyleSheet(
-            f"QFrame#palette {{ background: #0a0a0a; border: 1px solid {C.line2}; border-radius: 6px; }}"
+            f"QFrame#palette {{ background: #0a0a0a; border: 1px solid {C.line2}; border-radius: 5px; }}"
             f"QLineEdit {{ background: transparent; border: none; border-bottom: 1px solid {C.line}; border-radius: 0;"
             f" padding: 12px 14px; font-size: 14px; color: {C.t1}; }}"
             f"QListWidget {{ background: transparent; border: none; outline: none; padding: 4px; }}"
-            f"QListWidget::item {{ color: {C.t1}; padding: 8px 10px; border-radius: 4px; }}"
+            f"QListWidget::item {{ color: {C.t1}; padding: 8px 10px; border-radius: 5px; }}"
             f"QListWidget::item:selected {{ background: {C.raised}; }}")
         pl = QVBoxLayout(self.panel)
         pl.setContentsMargins(0, 0, 0, 0)

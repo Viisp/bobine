@@ -19,7 +19,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, Q
 from ..config import log
 from . import icons
 from .theme import C, MONO
-from .widgets import _StickyMenu, button
+from .widgets import Dot, _StickyMenu, button
 
 GRAB_FPS = 30
 CAM_DEFAULT = [0.73, 0.69, 0.25]
@@ -408,7 +408,7 @@ class Channel(QWidget):
         self.name = QLabel(name)
         self.name.setFixedWidth(120)
         self.db = QLabel()
-        self.db.setStyleSheet(f"color: {C.t2}; font-family: {MONO}; font-size: 11px;")
+        self.db.setStyleSheet(f"color: {C.t2}; font-family: {MONO}; font-size: 12px;")
         self.db.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.db.setFixedWidth(64)
         self.mute = QPushButton()
@@ -418,7 +418,7 @@ class Channel(QWidget):
         self.mute.setFocusPolicy(Qt.NoFocus)
         self.mute.setFixedSize(26, 22)
         self.mute.setIconSize(QSize(15, 15))
-        self.mute.setStyleSheet(f"QPushButton {{ background: transparent; border: 1px solid {C.line2}; border-radius: 4px; }}"
+        self.mute.setStyleSheet(f"QPushButton {{ background: transparent; border: 1px solid {C.line2}; border-radius: 5px; }}"
                                 f"QPushButton:hover {{ background: {C.hover}; }}"
                                 f"QPushButton:checked {{ background: rgba(242, 84, 45, 0.14); border-color: {C.accent}; }}")
         self.mute.toggled.connect(self._on_mute)
@@ -523,14 +523,14 @@ class PreviewWindow(QWidget):
         mix.setSpacing(8)
         heads = QHBoxLayout()
         heads.setSpacing(8)
-        head = QLabel("SON")
-        head.setStyleSheet(f"color: {C.t3}; font-size: 10px; font-weight: 700; letter-spacing: 1px;")
+        head = QLabel("Son")
+        head.setStyleSheet(f"color: {C.t3}; font-size: 12px; font-weight: 600;")
         self.src_btn = QPushButton("Sources")
         self.src_btn.setIcon(icons.icon("sliders", C.t2))
         self.src_btn.setCursor(Qt.PointingHandCursor)
         self.src_btn.setFocusPolicy(Qt.NoFocus)
         self.src_btn.setToolTip("Choisir le micro, les sons du PC et la caméra")
-        self.src_btn.setStyleSheet(f"QPushButton {{ background: transparent; border: none; color: {C.t2}; font-size: 11px;"
+        self.src_btn.setStyleSheet(f"QPushButton {{ background: transparent; border: none; color: {C.t2}; font-size: 12px;"
                                    f" padding: 2px 4px; }} QPushButton:hover {{ color: {C.t1}; }}"
                                    f" QPushButton:disabled {{ color: {C.t3}; }}")
         self.src_btn.clicked.connect(self._sources_menu)
@@ -552,8 +552,7 @@ class PreviewWindow(QWidget):
         side.setSpacing(8)
         status = QHBoxLayout()
         status.setSpacing(8)
-        self.dot = QLabel("●")
-        self.dot.setStyleSheet(f"color: {C.t3}; font-size: 11px;")
+        self.dot = Dot(C.t3)
         self.state = QLabel("Prêt")
         self.state.setStyleSheet(f"color: {C.t2}; font-size: 12px;")
         status.addWidget(self.dot)
@@ -581,7 +580,7 @@ class PreviewWindow(QWidget):
         btns.addStretch()
         side.addLayout(btns)
         self.hint = QLabel(f"{hotkey_text} : cacher / montrer l'aperçu")
-        self.hint.setStyleSheet(f"color: {C.t3}; font-size: 11px;")
+        self.hint.setStyleSheet(f"color: {C.t3}; font-size: 12px;")
         side.addWidget(self.hint)
         side.addStretch()
         pl.addLayout(side)
@@ -886,7 +885,7 @@ class PreviewWindow(QWidget):
         self.cam_btn.setEnabled(False)
         self.src_btn.setEnabled(False)
         self.src_btn.setToolTip("Les sources se changent avant l'enregistrement")
-        self.dot.setStyleSheet(f"color: {C.accent}; font-size: 11px;")
+        self.dot.set_color(C.accent)
         self.state.setText("Enregistrement")
         self.canvas.update()
 
@@ -920,7 +919,7 @@ class PreviewWindow(QWidget):
         self.cam_btn.setEnabled(True)
         self.src_btn.setEnabled(True)
         self.src_btn.setToolTip("Choisir le micro, les sons du PC et la caméra")
-        self.dot.setStyleSheet(f"color: {C.t3}; font-size: 11px;")
+        self.dot.set_color(C.t3)
         self.dot.setVisible(True)
         self.state.setText("Prêt")
         self.time.setText("00:00")

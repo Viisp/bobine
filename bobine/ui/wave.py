@@ -96,7 +96,7 @@ class Wave(QWidget):
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         p.setPen(QPen(QColor(C.line), 1))
         p.setBrush(QColor("#0a0a0a"))                   # petit écran « creusé »
-        p.drawRoundedRect(r, 4, 4)
+        p.drawRoundedRect(r, 3, 3)
         mid = self.height() / 2
         now = 8 + self.BARS * self.STEP
         p.setPen(Qt.NoPen)

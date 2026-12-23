@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (QButtonGroup, QHBoxLayout, QLabel, QMainWindow, Q
 
 from .. import system
 from ..config import ASSETS
-from . import icons
+from . import icons, motion
 from .pages import HistoryPage, RecordPage, SettingsPage
 from .palette import install as install_palette
 from .theme import C
@@ -69,7 +69,7 @@ class MainWindow(QMainWindow):
             b.setIcon(icons.icon(ic, C.t2, C.t1))
             b.setIconSize(QSize(16, 16))
             b.setChecked(i == 0)
-            b.clicked.connect(lambda _=False, idx=i: self.stack.setCurrentIndex(idx))
+            b.clicked.connect(lambda _=False, idx=i: self._show(idx))
             self.group.addButton(b)
             sl.addWidget(b)
             self.stack.addWidget(pg)
@@ -80,6 +80,11 @@ class MainWindow(QMainWindow):
         lay.addWidget(side)
         lay.addWidget(self.stack, 1)
         install_palette(self)
+
+    def _show(self, i):
+        if i != self.stack.currentIndex():
+            self.stack.setCurrentIndex(i)
+            motion.fade_in(self.stack.currentWidget())
 
     def set_hotkey_text(self, rec_text):
         self.footer.setText(f"Enregistrer : {rec_text}" if rec_text else "")

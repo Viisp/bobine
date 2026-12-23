@@ -6,9 +6,10 @@ import math
 import time
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QPushButton
 
+from . import motion
 from .theme import C
 
 SHADOW = 1          # ombre portée sous la pastille, dans le cadre du bouton
@@ -56,7 +57,7 @@ class Spring:
             self.value, self.velocity = self.target + x, v
 
 
-PRESS, RELEASE, GLOW = (0.24, 0.2), (0.5, 0.42), (0.42, 0.0)
+PRESS, RELEASE, GLOW = (0.16, 0.0), (0.16, 0.0), (0.16, 0.0)      # court et sans rebond
 
 
 class GlassButton(QPushButton):
@@ -88,6 +89,10 @@ class GlassButton(QPushButton):
     # --- animation
     def _aim(self, spring, target, params):
         spring.configure(*params).target = target
+        if motion.reduced():
+            spring.value, spring.velocity = target, 0.0
+            self.update()
+            return
         if not self._timer.isActive():
             self._last = time.perf_counter()
             self._timer.start()
@@ -185,7 +190,7 @@ class GlassButton(QPushButton):
         p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), rad - 0.5, rad - 0.5)
 
         if self.key_focus and self.hasFocus():
-            p.setPen(QPen(QColor(255, 255, 255, 170), 1.5))
+            p.setPen(QPen(QColor(C.accent) if light else QColor(C.t1), 1.5))
             p.drawRoundedRect(r.adjusted(0.75, 0.75, -0.75, -0.75), rad - 0.75, rad - 0.75)
 
         # contenu : icône + texte centrés
