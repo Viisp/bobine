@@ -159,28 +159,6 @@ class Project:
         else:
             self.removed = merge(self.removed + [[a, b]])
 
-    def cut_silences(self, ranges, dur, pad=0.12, shortest=0.3):
-        """Enlève les blancs trouvés (en gardant un petit souffle de pad secondes de chaque côté) : coups de ciseau
-        aux bords, morceaux enlevés. Renvoie (nombre de blancs enlevés, secondes enlevées)."""
-        n, total = 0, 0.0
-        before = (list(self.splits), [list(r) for r in self.removed])
-        for a, b in ranges:
-            a = 0.0 if a <= 0.05 else a + pad
-            b = dur if b >= dur - 0.05 else b - pad
-            if b - a < shortest or self.is_removed((a + b) / 2):
-                continue
-            for t in (a, b):
-                if 0 < t < dur:
-                    self.splits = [x for x in self.splits if abs(x - t) > 0.05] + [round(t, 3)]
-            self.removed = merge(self.removed + [[round(a, 3) if a > 0 else 0.0, round(b, 3) if b < dur else dur]])
-            n += 1
-            total += b - a
-        self.splits.sort()
-        if not self.keep(dur):                     # tout était silencieux : on ne vide pas la vidéo
-            self.splits, self.removed = before
-            return 0, 0.0
-        return n, total
-
     def move_split(self, old, new):
         """Déplace un coup de ciseau (avec sa transition et les bords des morceaux enlevés qui le touchent)."""
         self.trans = {f"{new:.3f}" if abs(float(k) - old) < 0.02 else k: v for k, v in self.trans.items()}
@@ -255,12 +233,6 @@ class Project:
                 cx += (float(f["x"]) - 0.5) * r
                 cy += (float(f["y"]) - 0.5) * r
         return z, cx, cy
-
-    def look_at(self, t):
-        for f in self.fx:
-            if f["kind"] == "look" and f["a"] <= t <= f["b"]:
-                return f.get("look")
-        return None
 
     def add_media(self, path, kind, a, b, aspect):
         """Photo ou vidéo par-dessus. x, y : centre ; w : largeur (fractions de la vidéo finale) ; aspect : h / l."""
