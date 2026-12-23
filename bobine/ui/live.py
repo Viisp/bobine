@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QPushButton, QWidget
 
 from ..annot import Item, paint_item, text_font
 from ..screens import grab_desktop
-from . import icons
+from . import icons, motion
 from .bars import PALETTE, WIDTHS, Swatch, WidthDot, sep
 from .overlay import TextEdit
 from .record import exclude_from_capture
@@ -71,7 +71,7 @@ class LiveCanvas(QWidget):
         self.lens = False                                  # mode loupe : le prochain clic zoome là où il tombe
         self.drawing = False
         self.anim = QVariantAnimation(self)
-        self.anim.setDuration(ZOOM_TIME)
+        self.anim.setDuration(motion.ms(ZOOM_TIME))
         self.anim.setEasingCurve(QEasingCurve.InOutCubic)
         self.view_goal = QPointF(0, 0)                     # où la souris veut amener la vue ; self.view y glisse peu à peu
         self.glide = QTimer(self)

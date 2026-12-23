@@ -4,15 +4,15 @@ import time
 
 from PySide6.QtCore import QFile, QMimeData, QThreadPool, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPixmap
-from PySide6.QtWidgets import (QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea,
+from PySide6.QtWidgets import (QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QScrollArea,
                                QVBoxLayout, QWidget)
 
-from .. import shortcuts, system
-from ..history import ThumbJob, is_video, list_entries, new_signals
+from .. import recents, shortcuts, system
+from ..history import Entry, ThumbJob, is_video, list_entries, new_signals
 from . import icons
 from .glass import GlassButton
 from .theme import C
-from .widgets import Card, Elided, MultiSelect, Row, Segmented, Select, Toggle, button, label, make_folds, make_tabs
+from .widgets import Bubble, Card, Elided, MultiSelect, Row, Segmented, Select, Toggle, button, label, make_folds, make_tabs
 from ..version import VERSION
 
 CARD_W, THUMB_W, THUMB_H, GAP = 232, 208, 128, 14
@@ -62,23 +62,32 @@ def page(title, desc, action=None):
 
 
 class ThumbLabel(QLabel):
-    double_clicked = Signal()
+    """Miniature : un clic l'ouvre (ou Entrée, au clavier)."""
+    clicked = Signal()
 
     def __init__(self):
         super().__init__()
+        self.setFocusPolicy(Qt.TabFocus)
         self.setFixedSize(THUMB_W, THUMB_H)
         self.setAlignment(Qt.AlignCenter)
         self.setObjectName("thumb")
         self.setCursor(Qt.PointingHandCursor)
 
-    def mouseDoubleClickEvent(self, e):
-        self.double_clicked.emit()
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.clicked.emit()
+
+    def keyPressEvent(self, e):
+        if e.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+            self.clicked.emit()
+        else:
+            super().keyPressEvent(e)
 
 
 class Shot(QFrame):
-    """Une capture de l'historique : miniature et actions."""
+    """Une vidéo : miniature, nom, date et actions. when : date affichée (sinon celle du fichier) ; tag : mention."""
 
-    def __init__(self, entry, on_delete, on_montage=None):
+    def __init__(self, entry, on_delete, on_montage=None, when="", tag=""):
         super().__init__()
         self.entry = entry
         self.setObjectName("card")
@@ -87,27 +96,37 @@ class Shot(QFrame):
         lay.setContentsMargins(12, 12, 12, 10)
         lay.setSpacing(8)
         self.thumb = ThumbLabel()
-        if is_video(entry.path) and on_montage:      # Bobine : un double-clic ouvre le montage
-            self.thumb.double_clicked.connect(lambda: on_montage(entry.path))
-            self.thumb.setToolTip("Double-clic : monter cette vidéo")
+        name = os.path.splitext(entry.name)[0]
+        if is_video(entry.path) and on_montage:
+            self.thumb.clicked.connect(lambda: on_montage(entry.path))
+            self.thumb.setToolTip("Monter cette vidéo")
         else:
-            self.thumb.double_clicked.connect(lambda: system.open_path(entry.path))
-            self.thumb.setToolTip("Double-clic : ouvrir")
+            self.thumb.clicked.connect(lambda: system.open_path(entry.path))
+            self.thumb.setToolTip("Ouvrir")
+        self.thumb.setAccessibleName(f"{self.thumb.toolTip()} : {name}")
         lay.addWidget(self.thumb)
-        when = time.strftime("%H:%M:%S", time.localtime(entry.mtime))
-        lay.addWidget(Elided(f"{when}  ·  {fmt_size(entry.size)}", "faint"))
+        texts = QVBoxLayout()
+        texts.setSpacing(2)
+        title = Elided(name)
+        title.setToolTip(entry.path)
+        texts.addWidget(title)
+        when = when or time.strftime("%H:%M", time.localtime(entry.mtime))
+        texts.addWidget(Elided("  ·  ".join(x for x in (when, fmt_size(entry.size), tag) if x), "faint"))
+        lay.addLayout(texts)
         row = QHBoxLayout()
         row.setSpacing(4)
-        if is_video(entry.path) and on_montage:
-            cut = button("", "ghost", compact=True, icon="scissors")
-            cut.setToolTip("Montage : couper, sous-titres, format TikTok")
-            cut.clicked.connect(lambda: on_montage(entry.path))
-            row.addWidget(cut)
+        if is_video(entry.path):
+            see = button("", "ghost", compact=True, icon="play")
+            see.setToolTip("Regarder")
+            see.setAccessibleName(f"Regarder : {name}")
+            see.clicked.connect(lambda: system.open_path(entry.path))
+            row.addWidget(see)
         for tip, icon, fn in (("Copier le fichier vidéo" if is_video(entry.path) else "Copier l'image", "copy", self._copy),
                               ("Afficher dans le dossier", "folder", lambda: system.reveal(entry.path)),
                               ("Mettre à la corbeille", "trash", lambda: on_delete(entry))):
             b = button("", "ghost", compact=True, icon=icon)
             b.setToolTip(tip)
+            b.setAccessibleName(f"{tip} : {name}")
             b.clicked.connect(lambda _=False, f=fn: f())
             row.addWidget(b)
         row.addStretch()
@@ -140,55 +159,59 @@ def pick_video(parent, folder=""):
 VIDEO_EXT = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".wmv", ".flv", ".ts", ".mts"}
 
 
-class DropZone(QFrame):
-    """Grande zone en tête de la page Montage : glisser une vidéo dessus, ou cliquer pour la choisir."""
-    picked = Signal(str)
-    clicked = Signal()
+def ago(ts):
+    """« il y a 5 min », « il y a 3 h », « Hier », sinon la date."""
+    d = time.time() - ts
+    if d < 90:
+        return "À l'instant"
+    if d < 3600:
+        return f"Il y a {round(d / 60)} min"
+    if day_label(ts) == "Aujourd'hui":
+        return f"Il y a {round(d / 3600)} h"
+    return day_label(ts)
 
-    def __init__(self):
+
+class HistoryPage(QWidget):
+    """Page d'accueil de Bobine : les montages en cours d'abord, puis les vidéos. Une vidéo se dépose n'importe où."""
+    record_requested = Signal()
+    montage_requested = Signal(str)
+    last_requested = Signal()
+    RECENTS = 8
+
+    def __init__(self, cfg):
         super().__init__()
+        self.cfg = cfg
+        self.shown = PAGE
+        self.cards = {}
+        self.sections = []
+        self._gone = set()                  # vidéos supprimées, encore récupérables avec « Annuler »
+        self.signals = new_signals()
+        self.signals.done.connect(self._thumb_ready)
+        self.pool = QThreadPool.globalInstance()
+        self.open_btn = button("Ouvrir une vidéo", "primary", icon="folder")
+        self.open_btn.clicked.connect(self._open_video)
+        self.rec_btn = button("Filmer l'écran", "secondary", icon="record")
+        self.rec_btn.clicked.connect(self.record_requested.emit)
+        w, self.lay, self.scroll = page("Montage", "Glisse une vidéo n'importe où sur cette page pour la monter.",
+                                        _pair(self.rec_btn, self.open_btn))
+        QVBoxLayout(self).addWidget(w)
+        self.layout().setContentsMargins(0, 0, 0, 0)
+        self.holder = QVBoxLayout()
+        self.holder.setSpacing(10)
+        self.lay.addLayout(self.holder)
+        self.lay.addStretch()
         self.setAcceptDrops(True)
-        self.setCursor(Qt.PointingHandCursor)
-        self.setMinimumHeight(250)
-        self._hot = False
-        lay = QVBoxLayout(self)
-        lay.setAlignment(Qt.AlignCenter)
-        lay.setSpacing(8)
-        ic = QLabel()
-        ic.setPixmap(icons.pixmap("scissors", C.accent, 34, stroke=1.4))
-        ic.setAlignment(Qt.AlignCenter)
-        lay.addWidget(ic)
-        lay.addSpacing(4)
-        t = QLabel("Monte ta vidéo")
-        t.setStyleSheet("font-size: 28px; font-weight: 600; background: transparent;")
-        t.setAlignment(Qt.AlignCenter)
-        lay.addWidget(t)
-        d = label("Glisse une vidéo ici. Coupes, musique, zooms, vertical et sous-titres au même endroit.", "muted")
-        d.setAlignment(Qt.AlignCenter)
-        lay.addWidget(d)
-        lay.addSpacing(10)
-        go = button("Choisir une vidéo", "primary", icon="folder")
-        go.clicked.connect(self.clicked.emit)
-        lay.addWidget(go, 0, Qt.AlignCenter)
-        self._style()
+        self.target = QLabel("Lâche la vidéo pour la monter", self)
+        self.target.setAlignment(Qt.AlignCenter)
+        self.target.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.target.setStyleSheet(f"background: rgba(20, 20, 20, 225); border: 2px solid {C.accent}; border-radius: 5px;"
+                                  " font-size: 22px; font-weight: 600;")
+        self.target.hide()
+        self.bubble = Bubble(self)
 
-    def _style(self):
-        self.setStyleSheet(f"DropZone {{ background: {C.surface if not self._hot else C.raised}; "
-                           f"border: 1px dashed {C.accent if self._hot else C.line2}; border-radius: 4px; }}")
-
-    def enterEvent(self, e):
-        self._hot = True
-        self._style()
-
-    def leaveEvent(self, e):
-        self._hot = False
-        self._style()
-
-    def mouseReleaseEvent(self, e):
-        if e.button() == Qt.LeftButton:
-            self.clicked.emit()
-
-    def _video(self, e):
+    # ---------- déposer une vidéo
+    @staticmethod
+    def _video(e):
         for u in e.mimeData().urls():
             if u.isLocalFile() and os.path.splitext(u.toLocalFile())[1].lower() in VIDEO_EXT:
                 return u.toLocalFile()
@@ -197,102 +220,19 @@ class DropZone(QFrame):
     def dragEnterEvent(self, e):
         if self._video(e):
             e.acceptProposedAction()
-            self._hot = True
-            self._style()
+            self.target.setGeometry(self.rect().adjusted(12, 12, -12, -12))
+            self.target.show()
+            self.target.raise_()
 
     def dragLeaveEvent(self, e):
-        self._hot = False
-        self._style()
+        self.target.hide()
 
     def dropEvent(self, e):
+        self.target.hide()
         path = self._video(e)
-        self._hot = False
-        self._style()
         if path:
             e.acceptProposedAction()
-            self.picked.emit(os.path.normpath(path))
-
-
-class Tile(QFrame):
-    """Raccourci de la page d'accueil : icône, titre, une ligne. Tout le carré est cliquable."""
-    clicked = Signal()
-
-    def __init__(self, icon, title, desc):
-        super().__init__()
-        self.setCursor(Qt.PointingHandCursor)
-        self.setMinimumHeight(92)
-        self._hot = False
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(4)
-        ic = QLabel()
-        ic.setPixmap(icons.pixmap(icon, C.accent, 18))
-        ic.setStyleSheet("background: transparent;")
-        lay.addWidget(ic)
-        t = label(title, "h2")
-        t.setStyleSheet("background: transparent;")
-        lay.addWidget(t)
-        d = label(desc, "faint", wrap=True)
-        d.setStyleSheet("background: transparent;")
-        lay.addWidget(d)
-        self._style()
-
-    def _style(self):
-        self.setStyleSheet(f"Tile {{ background: {C.raised if self._hot else C.surface}; border: 1px solid "
-                           f"{C.line2 if self._hot else C.line}; border-radius: 4px; }}")
-
-    def enterEvent(self, e):
-        self._hot = True
-        self._style()
-
-    def leaveEvent(self, e):
-        self._hot = False
-        self._style()
-
-    def mouseReleaseEvent(self, e):
-        if e.button() == Qt.LeftButton:
-            self.clicked.emit()
-
-
-class HistoryPage(QWidget):
-    """Page d'accueil de Bobine (comme une page de présentation) : monter une vidéo d'abord, puis tes vidéos."""
-    record_requested = Signal()
-    montage_requested = Signal(str)
-    last_requested = Signal()
-
-    def __init__(self, cfg):
-        super().__init__()
-        self.cfg = cfg
-        self.shown = PAGE
-        self.cards = {}
-        self.sections = []
-        self.signals = new_signals()
-        self.signals.done.connect(self._thumb_ready)
-        self.pool = QThreadPool.globalInstance()
-        self.cap_btn = button("Enregistrer l'écran", "secondary", icon="record")
-        self.cap_btn.clicked.connect(self.record_requested.emit)
-        w, self.lay, self.scroll = page("Bobine", "Filme, coupe, sous-titre. Tout reste sur ton PC.")
-        QVBoxLayout(self).addWidget(w)
-        self.layout().setContentsMargins(0, 0, 0, 0)
-        self.drop = DropZone()
-        self.drop.clicked.connect(self._open_video)
-        self.drop.picked.connect(self.montage_requested.emit)
-        self.lay.addWidget(self.drop)
-        tiles = QHBoxLayout()
-        tiles.setSpacing(12)
-        for icon, title, desc, fn in (
-                ("retry", "Reprendre", "Rouvre ta dernière vidéo là où tu l'as laissée.", self.last_requested.emit),
-                ("record", "Filmer l'écran", "Un écran, une fenêtre ou une zone, avec ta caméra.", self.record_requested.emit)):
-            t = Tile(icon, title, desc)
-            t.clicked.connect(fn)
-            tiles.addWidget(t, 1)
-        self.lay.addLayout(tiles)
-        self.lay.addSpacing(14)
-        self.lay.addWidget(label("Tes vidéos", "h2"))
-        self.holder = QVBoxLayout()
-        self.holder.setSpacing(10)
-        self.lay.addLayout(self.holder)
-        self.lay.addStretch()
+            self.montage_requested.emit(os.path.normpath(path))
 
     def _open_video(self):
         path = pick_video(self, self.cfg["folder"])
@@ -301,16 +241,35 @@ class HistoryPage(QWidget):
 
     def set_hotkey_text(self, text):
         self.hotkey_text = text
-        self.cap_btn.setToolTip(f"Raccourci : {text}")         # le bouton reste « Capturer », le raccourci est au survol
+        self.rec_btn.setToolTip(f"Raccourci : {text}" if text else "Un écran, une fenêtre ou une zone, avec ta caméra")
 
     def showEvent(self, e):
         super().showEvent(e)
         self.shown = PAGE
         self.refresh()
 
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        self.flush()
+
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self._reflow()
+
+    def _grid(self):
+        box = QWidget()
+        grid = QGridLayout(box)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(GAP)
+        grid.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        self.holder.addWidget(box)
+        self.sections.append((grid, []))
+
+    def _card(self, entry, **k):
+        card = Shot(entry, self._delete, self.montage_requested.emit, **k)
+        self.cards[entry.path] = card
+        self.sections[-1][1].append(card)
+        self.pool.start(ThumbJob(entry, self.signals))
 
     def refresh(self):
         self.setUpdatesEnabled(False)
@@ -320,31 +279,41 @@ class HistoryPage(QWidget):
                 w.setParent(None)
                 w.deleteLater()
         self.cards, self.sections = {}, []
-        entries = [e for e in list_entries(self.cfg["folder"]) if is_video(e.path)]
-        if not entries:
+        folder = self.cfg["folder"]
+        recent = []
+        for path, when in recents.montages(folder):
+            if path not in self._gone and len(recent) < self.RECENTS:
+                try:
+                    st = os.stat(path)
+                except OSError:
+                    continue
+                recent.append((Entry(path, os.path.basename(path), st.st_mtime, st.st_size), when))
+        top = {e.path for e, _w in recent}
+        entries = [e for e in list_entries(folder) if is_video(e.path) and os.path.normpath(e.path) not in top
+                   and e.path not in self._gone]
+        if recent:
+            self.holder.addWidget(label("Reprendre un montage", "h2"))
+            self._grid()
+            for e, when in recent:
+                self._card(e, when=ago(when))
+            self.holder.addSpacing(16)
+        if entries:
+            self.holder.addWidget(label("Tes vidéos", "h2"))
+        elif not recent:
             text = getattr(self, "hotkey_text", "")
             hint = f"Appuie sur {text}, où que tu sois, pour filmer l'écran." if text else \
-                "Filme ton écran depuis la page Enregistrer."
-            self.holder.addWidget(label(f"Aucune vidéo pour l'instant. {hint}", "faint"))
-            self.setUpdatesEnabled(True)
-            return
-        current, grid = None, None
+                "Ouvre une vidéo de ton PC, ou filme ton écran."
+            self.holder.addWidget(label("Aucune vidéo pour l'instant", "h2"))
+            self.holder.addWidget(label(hint, "muted"))
+        exported = recents.exports()
+        current = None
         for entry in entries[: self.shown]:
             day = day_label(entry.mtime)
             if day != current:
                 current = day
                 self.holder.addWidget(label(day, "muted"))
-                box = QWidget()
-                grid = QGridLayout(box)
-                grid.setContentsMargins(0, 0, 0, 0)
-                grid.setSpacing(GAP)
-                grid.setAlignment(Qt.AlignLeft | Qt.AlignTop)
-                self.holder.addWidget(box)
-                self.sections.append((grid, []))
-            card = Shot(entry, self._delete, self.montage_requested.emit)
-            self.cards[entry.path] = card
-            self.sections[-1][1].append(card)
-            self.pool.start(ThumbJob(entry, self.signals))
+                self._grid()
+            self._card(entry, tag="Exportée" if recents.is_export(entry.path, exported) else "")
         if len(entries) > self.shown:
             more = button(f"Afficher plus ({len(entries) - self.shown} restantes)", "secondary", compact=True)
             more.clicked.connect(self._more)
@@ -370,9 +339,31 @@ class HistoryPage(QWidget):
         if card is not None and not img.isNull():
             card.set_thumb(img)
 
+    # ---------- corbeille
     def _delete(self, entry):
-        QFile.moveToTrash(entry.path)
+        """La vidéo disparaît tout de suite, mais ne part à la corbeille qu'après le message : « Annuler » la garde."""
+        self.flush()
+        self._gone.add(entry.path)
         self.refresh()
+        self.bubble.say("Vidéo mise à la corbeille", action="Annuler", fn=lambda: self._undelete(entry),
+                        end=lambda: self._trash(entry), ms=6000)
+
+    def _undelete(self, entry):
+        self._gone.discard(entry.path)
+        self.refresh()
+
+    def _trash(self, entry):
+        ok = QFile.moveToTrash(entry.path)
+        self._gone.discard(entry.path)
+        if ok:
+            recents.forget(entry.path)
+        elif self.isVisible():
+            self.refresh()
+            self.bubble.say("Vidéo pas supprimée : elle est ouverte ailleurs")
+
+    def flush(self):
+        """Termine la suppression en attente (page quittée, Bobine fermée)."""
+        self.bubble.dismiss()
 
 
 class KeyCap(QWidget):
@@ -534,11 +525,11 @@ class RecordPage(QWidget):
         self.mic_sel = Select([("Aucun micro", "")] + ([(cfg["rec_mic"], cfg["rec_mic"])] if cfg["rec_mic"] else []), cfg["rec_mic"], 300)
         self.mic_sel.currentIndexChanged.connect(self._mic_chosen)
         self.meter = MicMeter()
-        main.add_row(Row("Micro", "Ta voix pendant l'enregistrement", _pair(self.mic_sel, self.meter), icon="audio"))
+        main.add_row(Row("Micro", "Ta voix pendant l'enregistrement", _pair(self.mic_sel, self.meter), icon="mic"))
 
         self.system_sound = system_sound = Toggle(cfg["rec_system"])
         system_sound.toggled.connect(lambda v: self.cfg.set("rec_system", v))
-        main.add_row(Row("Son du PC", "Ce que tu entends sur ton PC (le jeu)", system_sound, icon="audio"))
+        main.add_row(Row("Son du PC", "Ce que tu entends sur ton PC (le jeu)", system_sound, icon="volume"))
 
         self.cam_sel = Select([("Automatique", "")] + ([(cfg["cam_device"], cfg["cam_device"])] if cfg["cam_device"] else []),
                               cfg["cam_device"], 230)
@@ -553,7 +544,7 @@ class RecordPage(QWidget):
         place.setToolTip("Choisis ta webcam et glisse-la où tu veux dans la vidéo")
         place.clicked.connect(self.studio_requested.emit)
         main.add_row(Row("Caméra", "Dans la vidéo, pas sur ton écran",
-                         _pair(place, self.cam_toggle), icon="video"))
+                         _pair(place, self.cam_toggle), icon="camera"))
 
         self.replay_info = QLabel()
         self.replay_info.setObjectName("faint")
@@ -561,7 +552,7 @@ class RecordPage(QWidget):
         self.replay_toggle = Toggle(cfg["replay_on"])
         self.replay_toggle.toggled.connect(lambda v: (self.cfg.set("replay_on", v), self.replay_toggled.emit(v)))
         main.add_row(Row("Replay", "Garde les dernières secondes même sans enregistrer",
-                         _pair(self.replay_info, self.replay_keycap, self.replay_toggle), icon="record"))
+                         _pair(self.replay_info, self.replay_keycap, self.replay_toggle), icon="replay"))
         self.lay.addWidget(main)
         self.lay.addSpacing(4)
 

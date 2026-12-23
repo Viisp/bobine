@@ -60,7 +60,7 @@ def run():
     app.setQuitOnLastWindowClosed(False)
     app.setStyle("Fusion")
     font = QFont("Segoe UI Variable Text")
-    font.setPixelSize(13)
+    font.setPixelSize(14)
     app.setFont(font)
     app.setStyleSheet(QSS)
 
@@ -491,6 +491,7 @@ def run():
             montages[path] = ed
             ed.destroyed.connect(lambda: montages.pop(path, None))
             ed.exported.connect(lambda _p: win.history.refresh() if win.isVisible() else None)
+            ed.destroyed.connect(lambda: win.history.refresh() if win.isVisible() else None)
             ed.open_requested.connect(open_montage)
             ed.show()
         ed.raise_()
@@ -539,10 +540,15 @@ def run():
         notify("Micro coupé" if muted else "Micro remis", "", 1500)
 
     def open_last_video():
+        """Le dernier montage, ou la dernière vidéo filmée si elle est plus récente (jamais une vidéo déjà exportée)."""
+        from . import recents
         from .history import is_video, list_entries
-        vids = [e for e in list_entries(cfg["folder"]) if is_video(e.path)]
-        if vids:
-            open_montage(vids[0].path)
+        known = recents.exports()
+        last = [(e.mtime, e.path) for e in list_entries(cfg["folder"])
+                if is_video(e.path) and not recents.is_export(e.path, known)][:1]
+        last += [(t, p) for p, t in recents.montages(cfg["folder"])[:1]]
+        if last:
+            open_montage(max(last)[1])
         else:
             notify("Aucune vidéo", "Rien à monter pour l'instant", 2000)
 
@@ -655,6 +661,10 @@ def run():
             set_boot(True)
 
     def quit_app():
+        for ed in list(montages.values()):               # montage : enregistré, et question si un export tourne
+            if not ed.close():
+                return
+        win.history.flush()
         win.quitting = True
         if recorder.active:                              # laisse ffmpeg terminer proprement le fichier
             recorder.stop()

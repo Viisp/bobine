@@ -4,7 +4,7 @@ from PySide6.QtCore import Property, QEasingCurve, QPropertyAnimation, QRectF, Q
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
-from . import icons
+from . import icons, motion
 from .theme import C
 
 
@@ -44,7 +44,7 @@ class Notice(QWidget):
 
     def _animate(self, end, ms):
         self._fade.stop()
-        self._fade.setDuration(ms)
+        self._fade.setDuration(motion.ms(ms))
         self._fade.setStartValue(self._opacity)
         self._fade.setEndValue(end)
         self._fade.start()

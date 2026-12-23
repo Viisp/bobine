@@ -9,10 +9,10 @@ from PySide6.QtCore import QEasingCurve, QParallelAnimationGroup, QPoint, QPoint
 from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QWidget
 
-from . import icons
+from . import icons, motion
 from .theme import C
 from .wave import MicLevel, Wave
-from .widgets import button
+from .widgets import Dot, button
 
 _user32 = ctypes.windll.user32
 _user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
@@ -136,8 +136,7 @@ class RecordBar(QFrame):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(12, 6, 6, 6)
         lay.setSpacing(10)
-        self.dot = QLabel("●")
-        self.dot.setStyleSheet(f"color: {C.accent}; font-size: 12px;")
+        self.dot = Dot(C.accent)
         self.mic = MicLevel(mic)
         self.wave = Wave(self.mic.read)
         self.time = QLabel("00:00")
@@ -257,7 +256,7 @@ class RecordBar(QFrame):
         group = QParallelAnimationGroup(self)
         for prop, end in ((b"pos", end_pos), (b"windowOpacity", end_opacity)):
             a = QPropertyAnimation(self, prop, group)
-            a.setDuration(duration)
+            a.setDuration(motion.ms(duration))
             a.setEasingCurve(QEasingCurve.InCubic if end_opacity == 0 else QEasingCurve.OutCubic)
             a.setEndValue(end)
             group.addAnimation(a)

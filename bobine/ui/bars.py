@@ -67,7 +67,7 @@ class WidthDot(QAbstractButton):
         if self.isChecked():
             p.setPen(QPen(QColor(C.line2), 1))
             p.setBrush(QColor(C.raised))
-            p.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1, self.height() - 1), 4, 4)
+            p.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1, self.height() - 1), 5, 5)
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(C.t1 if self.isChecked() else C.t2))
         r = 1.6 + self.w * 0.9

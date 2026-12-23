@@ -83,7 +83,7 @@ def video_badge(img, seconds):
         p.setFont(f)
         w = p.fontMetrics().horizontalAdvance(text) + 16
         p.setBrush(QColor(0, 0, 0, 165))
-        p.drawRoundedRect(img.width() - w - 10, img.height() - 36, w, 26, 6, 6)
+        p.drawRoundedRect(img.width() - w - 10, img.height() - 36, w, 26, 5, 5)
         p.setPen(QColor("#ffffff"))
         p.drawText(img.width() - w - 10, img.height() - 36, w, 26, Qt.AlignCenter, text)
     p.end()

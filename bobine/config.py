@@ -42,6 +42,13 @@ DEFAULTS = {
     "replay_on": False,         # replay : garder en continu les dernières secondes de l'écran
     "replay_seconds": 30,
     "keys": {},                 # raccourcis choisis {action: {vk, mods, seq, label}} ; voir shortcuts.py (rien par défaut)
+    "snap": True,               # Montage : aimant de la timeline
+    "hide_cuts": False,         # Montage : morceaux enlevés masqués
+    "safe_zones": False,        # Montage : zones cachées par l'interface de TikTok
+    "exp_folder": "",           # dernier dossier d'export (vide = à côté de la vidéo)
+    "exp_quality": "high",      # light | normal | high | max
+    "exp_fps": 0,               # 0 = comme la vidéo
+    "exp_srt": False,
     "folds": {},
     "tabs": {},                 # onglet ouvert de chaque page de réglages                # sections des réglages ouvertes / fermées
     "cam_device": "",           # caméra (webcam) affichée à l'écran, vide = la première trouvée

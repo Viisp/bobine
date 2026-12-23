@@ -95,6 +95,10 @@ class Cue:
     end: float = 0.0
 
 
+MODES = ("full", "tiktok", "split", "youtube")
+SPLIT = {"cam": [0.85, 0.82, 3.0], "game": [0.5, 0.5, 1.0], "top": 0.36}     # centre x, centre y, zoom ; part de la caméra
+
+
 @dataclass
 class Project:
     words: list = field(default_factory=list)
@@ -121,6 +125,11 @@ class Project:
     fx: list = field(default_factory=list)         # effets sur un moment (temps d'origine) : zoom, vitesse, look
     texts: list = field(default_factory=list)      # textes libres (temps d'origine), en plus des sous-titres
     media: list = field(default_factory=list)      # photos et vidéos posées par-dessus (temps d'origine)
+    # cadrage de la vidéo finale, gardé avec le montage
+    mode: str = "full"                             # full | tiktok | split (Caméra + jeu) | youtube
+    center: list = field(default_factory=lambda: [0.5, 0.5])        # centre du cadre TikTok (fractions)
+    frames: dict = field(default_factory=lambda: copy.deepcopy(SPLIT))    # cadres du modèle « Caméra + jeu »
+    show_subs: bool = True                         # sous-titres mis dans la vidéo exportée
     trans: dict = field(default_factory=dict)      # transitions aux coups de ciseau {"12.345": "fade" | "flash" | "zoom"}
 
     # ---------- ciseau : morceaux de vidéo ----------
@@ -149,28 +158,6 @@ class Project:
             self.removed = out
         else:
             self.removed = merge(self.removed + [[a, b]])
-
-    def cut_silences(self, ranges, dur, pad=0.12, shortest=0.3):
-        """Enlève les blancs trouvés (en gardant un petit souffle de pad secondes de chaque côté) : coups de ciseau
-        aux bords, morceaux enlevés. Renvoie (nombre de blancs enlevés, secondes enlevées)."""
-        n, total = 0, 0.0
-        before = (list(self.splits), [list(r) for r in self.removed])
-        for a, b in ranges:
-            a = 0.0 if a <= 0.05 else a + pad
-            b = dur if b >= dur - 0.05 else b - pad
-            if b - a < shortest or self.is_removed((a + b) / 2):
-                continue
-            for t in (a, b):
-                if 0 < t < dur:
-                    self.splits = [x for x in self.splits if abs(x - t) > 0.05] + [round(t, 3)]
-            self.removed = merge(self.removed + [[round(a, 3) if a > 0 else 0.0, round(b, 3) if b < dur else dur]])
-            n += 1
-            total += b - a
-        self.splits.sort()
-        if not self.keep(dur):                     # tout était silencieux : on ne vide pas la vidéo
-            self.splits, self.removed = before
-            return 0, 0.0
-        return n, total
 
     def move_split(self, old, new):
         """Déplace un coup de ciseau (avec sa transition et les bords des morceaux enlevés qui le touchent)."""
@@ -247,12 +234,6 @@ class Project:
                 cy += (float(f["y"]) - 0.5) * r
         return z, cx, cy
 
-    def look_at(self, t):
-        for f in self.fx:
-            if f["kind"] == "look" and f["a"] <= t <= f["b"]:
-                return f.get("look")
-        return None
-
     def add_media(self, path, kind, a, b, aspect):
         """Photo ou vidéo par-dessus. x, y : centre ; w : largeur (fractions de la vidéo finale) ; aspect : h / l."""
         m = {"path": str(path), "kind": kind, "a": round(a, 3), "b": round(b, 3), "x": 0.5, "y": 0.5, "w": 0.4,
@@ -280,7 +261,7 @@ class Project:
     # ---------- annuler (Ctrl+Z) ----------
     LOOK = ("color", "ocolor", "stroke", "bg", "bold", "underline", "italic", "spacing", "align")
     FIELDS = ("style", "size", "accent", "pos", "case", "font", "emoji", "splits", "removed", "music", "voice", "fx", "texts",
-              "trans", "media") + LOOK
+              "trans", "media", "mode", "center", "frames", "show_subs") + LOOK
 
     def snapshot(self):
         return copy.deepcopy(([(w.t, w.s, w.e, w.o, w.br) for w in self.words], [getattr(self, f) for f in self.FIELDS]))
@@ -332,9 +313,15 @@ class Project:
             pr.fx = [dict(f) for f in d.get("fx", []) if isinstance(f, dict) and f.get("kind") in FX_KINDS]
             pr.texts = [dict(t) for t in d.get("texts", []) if isinstance(t, dict)]
             pr.media = [dict(m) for m in d.get("media", []) if isinstance(m, dict) and m.get("path")]
+            pr.mode = d.get("mode") if d.get("mode") in MODES else "full"
+            pr.center = [min(1.0, max(0.0, float(x))) for x in d.get("center", [0.5, 0.5])][:2]
+            fr = d.get("frames") or SPLIT
+            pr.frames = {"cam": [float(x) for x in fr["cam"]], "game": [float(x) for x in fr["game"]],
+                         "top": float(fr["top"])}
+            pr.show_subs = bool(d.get("show_subs", True))
             pr.trans = {str(k): v for k, v in d.get("trans", {}).items() if v in TRANSITIONS}
             return pr
-        except (ValueError, TypeError, OSError):
+        except (ValueError, TypeError, KeyError, OSError):
             return None
 
     # ---------- style ----------

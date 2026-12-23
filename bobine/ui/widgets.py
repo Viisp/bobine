@@ -3,10 +3,11 @@ import re
 
 from PySide6.QtCore import Property, QEasingCurve, QEvent, QPropertyAnimation, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen
-from PySide6.QtWidgets import (QAbstractButton, QComboBox, QFrame, QHBoxLayout, QLabel, QMenu, QToolTip,
+from PySide6.QtWidgets import (QAbstractButton, QAbstractSlider, QAbstractSpinBox, QComboBox, QFrame, QHBoxLayout, QLabel,
+                               QLineEdit, QMenu, QToolTip,
                                QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
-from . import icons
+from . import icons, motion
 from .glass import GlassButton
 from .theme import C
 
@@ -28,6 +29,167 @@ def button(text, kind="secondary", compact=False, icon=None):
     if icon:
         b.setIcon(icons.icon(icon, C.t2 if kind in ("ghost", "secondary") else C.on_accent))
     return b
+
+
+def name_controls(root, name=""):
+    """Donne un nom lisible par les lecteurs d'écran aux contrôles qui n'ont pas de texte : celui de la ligne, ou leur
+    info-bulle."""
+    kinds = (QAbstractButton, QComboBox, QAbstractSlider, QLineEdit, QAbstractSpinBox, Segmented)
+    for w in [root] + root.findChildren(QWidget):
+        if not isinstance(w, kinds) or w.accessibleName():
+            continue
+        text = w.text() if isinstance(w, QAbstractButton) else ""
+        own = text or w.toolTip()
+        if name and name != own:
+            own = f"{name}, {own}" if own else name
+        if own:
+            w.setAccessibleName(own)
+
+
+class ToolButton(QAbstractButton):
+    """Bouton d'outil plat : icône + texte, fond au survol. compact : icône seule (fenêtre étroite), 32 px au moins."""
+
+    def __init__(self, text, icon, tip="", checkable=False, strong=False):
+        super().__init__()
+        self.setText(text)
+        self.ic, self.strong, self.compact = icon, strong, not text
+        self.setToolTip(tip or text)
+        self.setAccessibleName(text or tip)
+        self.setCheckable(checkable)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.TabFocus)
+        self.setAttribute(Qt.WA_Hover)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+
+    def set_icon(self, name):
+        self.ic = name
+        self.update()
+
+    def set_compact(self, on):
+        on = on or not self.text()
+        if on != self.compact:
+            self.compact = on
+            self.updateGeometry()
+            self.update()
+
+    def sizeHint(self):
+        if self.compact:
+            return QSize(34, 32)
+        return QSize(16 + 7 + QFontMetrics(self.font()).horizontalAdvance(self.text()) + 20, 32)
+
+    minimumSizeHint = sizeHint
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        if not self.isEnabled():
+            p.setOpacity(0.4)
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        on, hover = self.isChecked(), self.underMouse() and self.isEnabled()
+        if on or hover or self.isDown() or self.hasFocus():
+            p.setPen(QPen(QColor(C.t1), 1.5) if self.hasFocus() else QPen(QColor(C.line2), 1) if on else Qt.NoPen)
+            p.setBrush(QColor(C.hover if self.isDown() else C.raised) if on or hover or self.isDown() else Qt.NoBrush)
+            p.drawRoundedRect(r, 5, 5)
+        color = C.t1 if self.strong or on or hover else C.t2
+        y = (self.height() - 16) // 2
+        if self.compact:
+            p.drawPixmap((self.width() - 16) // 2, y, icons.pixmap(self.ic, color, 16))
+            return
+        p.drawPixmap(10, y, icons.pixmap(self.ic, color, 16))
+        p.setPen(QColor(color))
+        p.setFont(self.font())
+        p.drawText(self.rect().adjusted(33, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, self.text())
+
+
+class Bubble(QFrame):
+    """Message court affiché à côté du bouton utilisé, avec une action possible (« Annuler »). Il s'efface seul."""
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.setObjectName("bubble")
+        self.setStyleSheet(f"QFrame#bubble {{ background: {C.t1}; border: 0; border-radius: 5px; }}"
+                           f"QFrame#bubble QLabel {{ color: {C.on_accent}; font-weight: 500; }}"
+                           f"QFrame#bubble QPushButton {{ color: {C.on_accent}; background: transparent; padding: 0 8px;"
+                           f" min-height: 32px; font-weight: 700; text-decoration: underline; border: 0; }}")
+        h = QHBoxLayout(self)
+        h.setContentsMargins(12, 4, 12, 4)
+        h.setSpacing(6)
+        self.text = QLabel()
+        self.text.setMinimumHeight(32)
+        h.addWidget(self.text)
+        self.act = QPushButton()
+        self.act.setCursor(Qt.PointingHandCursor)
+        self.act.clicked.connect(self._do)
+        h.addWidget(self.act)
+        self._fn = self._end = None
+        self._timer = QTimer(self, singleShot=True)
+        self._timer.timeout.connect(self.dismiss)
+        self.hide()
+
+    def say(self, text, anchor=None, action="", fn=None, end=None, ms=4500):
+        """anchor : bouton concerné (sinon en bas au centre). fn : appelé par l'action. end : appelé si le message
+        disparaît sans que l'action ait servi."""
+        self.dismiss()
+        self._fn, self._end = fn, end
+        self.text.setWordWrap(False)
+        self.setMinimumWidth(0)
+        self.setMaximumWidth(16777215)
+        self.text.setText(text)
+        self.setAccessibleName(text)
+        self.act.setText(action)
+        self.act.setVisible(bool(action))
+        win = self.parentWidget()
+        if self.sizeHint().width() > win.width() - 24:
+            self.text.setWordWrap(True)
+            self.setFixedWidth(win.width() - 24)
+        self.adjustSize()
+        w, h = self.width(), self.height()
+        if anchor is not None and anchor.isVisible() and win.isAncestorOf(anchor):
+            c = anchor.mapTo(win, anchor.rect().center())
+            x, y = c.x() - w // 2, c.y() - anchor.height() // 2 - h - 6
+            if y < 6:
+                y = c.y() + anchor.height() // 2 + 6
+        else:
+            x, y = (win.width() - w) // 2, win.height() - h - 20
+        self.move(max(12, min(x, win.width() - w - 12)), max(6, y))
+        self.show()
+        self.raise_()
+        motion.fade_in(self)
+        self._timer.start(ms)
+
+    def _do(self):
+        fn, self._fn, self._end = self._fn, None, None
+        self._timer.stop()
+        self.hide()
+        if fn:
+            fn()
+
+    def dismiss(self):
+        self._timer.stop()
+        self.hide()
+        end, self._fn, self._end = self._end, None, None
+        if end:
+            end()
+
+
+class Dot(QWidget):
+    """Petit point de couleur (enregistrement en cours)."""
+
+    def __init__(self, color):
+        super().__init__()
+        self.setFixedSize(10, 16)
+        self._color = color
+
+    def set_color(self, color):
+        self._color = color
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(self._color))
+        p.drawEllipse(QRectF(1, 4, 8, 8))
 
 
 class Elided(QLabel):
@@ -121,6 +283,7 @@ class Row(QWidget):
             self.desc = d
         lay.addLayout(texts, 1)
         if control is not None:
+            name_controls(control, title)
             lay.addWidget(control, 0, Qt.AlignRight | Qt.AlignVCenter)
 
 
@@ -129,11 +292,12 @@ class Toggle(QAbstractButton):
         super().__init__()
         self.setCheckable(True)
         self.setChecked(checked)
+        self.setFocusPolicy(Qt.TabFocus)          # contour de sélection : seulement au clavier
         self.setCursor(Qt.PointingHandCursor)
         self.setFixedSize(40, 24)
         self._x = 1.0 if checked else 0.0
         self._anim = QPropertyAnimation(self, b"knob", self)
-        self._anim.setDuration(160)
+        self._anim.setDuration(motion.ms(160))
         self._anim.setEasingCurve(QEasingCurve.OutCubic)
         self.toggled.connect(self._slide)
 
@@ -162,8 +326,9 @@ class Toggle(QAbstractButton):
         off, on = QColor("#0a0a0a"), QColor(C.accent)
         mix = QColor(*(int(off.getRgb()[i] + (on.getRgb()[i] - off.getRgb()[i]) * self._x) for i in range(3)))
         p.setBrush(mix)
-        p.setPen(QPen(QColor(255, 255, 255, 60 if self.hasFocus() else 36), 1))
-        p.drawRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), (h - 1) / 2, (h - 1) / 2)
+        p.setPen(QPen(QColor(C.t1), 2) if self.hasFocus() else QPen(QColor(255, 255, 255, 36), 1))
+        e_ = 1.0 if self.hasFocus() else 0.5
+        p.drawRoundedRect(QRectF(e_, e_, w - 2 * e_, h - 2 * e_), h / 2 - e_, h / 2 - e_)
         d = h - 2
         x = 1 + (w - d - 2) * self._x
         p.setPen(Qt.NoPen)
@@ -179,26 +344,37 @@ class Segmented(QWidget):
     changed = Signal(str)
     PAD = 3
 
-    def __init__(self, options, value, tips=None):
+    def __init__(self, options, value, tips=None, pad=36):
         super().__init__()
+        self._pad = pad                    # place autour de chaque texte
         self._tips = tips or {}            # explication propre à chaque choix, au survol
         self._opts = [(o[0], o[1], o[2] if len(o) > 2 else None) for o in options]
         self._value = value
         self._hover = -1
         self.setCursor(Qt.PointingHandCursor)
         self.setMouseTracking(True)
-        self.setFocusPolicy(Qt.StrongFocus)
+        self.setFocusPolicy(Qt.TabFocus)
         self.setFixedHeight(38)
         self._seg_w = self._measure()
         self.setFixedWidth(self._seg_w * len(self._opts) + 2 * self.PAD)
         self._x = float(self._target_x())
         self._anim = QPropertyAnimation(self, b"thumb", self)
-        self._anim.setDuration(180)
+        self._anim.setDuration(motion.ms(180))
         self._anim.setEasingCurve(QEasingCurve.OutCubic)
 
     def _measure(self):
         fm = QFontMetrics(self.font())
-        return max(fm.horizontalAdvance(t) + (26 if ic else 0) + 36 for _, t, ic in self._opts)
+        return max(fm.horizontalAdvance(t) + (26 if ic else 0) + self._pad for _, t, ic in self._opts)
+
+    def set_pad(self, pad):
+        """Plus serré dans une fenêtre étroite."""
+        if pad != self._pad:
+            self._pad = pad
+            self._seg_w = self._measure()
+            self.setFixedWidth(self._seg_w * len(self._opts) + 2 * self.PAD)
+            self._anim.stop()
+            self._x = float(self._target_x())
+            self.update()
 
     def _index(self):
         return next((i for i, (k, _, _) in enumerate(self._opts) if k == self._value), 0)
@@ -278,13 +454,13 @@ class Segmented(QWidget):
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(QPen(QColor(C.t2) if self.hasFocus() else QColor(C.line), 1))
+        p.setPen(QPen(QColor(C.t1) if self.hasFocus() else QColor(C.line), 1))
         p.setBrush(QColor(C.bg))
         p.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1, self.height() - 1), 5, 5)
         h = self.height() - 2 * self.PAD
         p.setPen(QPen(QColor(C.line2), 1))
         p.setBrush(QColor(C.raised))
-        p.drawRoundedRect(QRectF(self._x + 0.5, self.PAD + 0.5, self._seg_w - 1, h - 1), 4, 4)
+        p.drawRoundedRect(QRectF(self._x + 0.5, self.PAD + 0.5, self._seg_w - 1, h - 1), 3, 3)
         fm = QFontMetrics(self.font())
         p.setFont(self.font())
         for i, (key, text, icon) in enumerate(self._opts):
@@ -374,6 +550,7 @@ class Progress(QWidget):
         super().__init__()
         self.setFixedHeight(4)
         self.value = None   # None = indéterminé
+        self.setAccessibleName("Avancement")
         self._t = 0.0
         self._timer = QTimer(self)
         self._timer.setInterval(30)
@@ -421,7 +598,7 @@ class Progress(QWidget):
 
 
 def make_folds(lay, cfg, keep_open=()):
-    """Sections repliables : chaque titre (QLabel « h2 ») devient un bouton ▸ / ▾ qui cache ou montre ce qui le suit,
+    """Sections repliables : chaque titre (QLabel « h2 ») devient un bouton (chevron) qui cache ou montre ce qui le suit,
     jusqu'au titre suivant. L'état est gardé dans les réglages (clé folds). keep_open : titres ouverts par défaut."""
     from PySide6.QtWidgets import QLabel, QVBoxLayout as _V
     items, i = [], 0
@@ -456,13 +633,15 @@ def make_folds(lay, cfg, keep_open=()):
         head.setObjectName("fold")
         head.setCursor(Qt.PointingHandCursor)
         head.setStyleSheet("QPushButton#fold { background: transparent; border: none; text-align: left; padding: 2px 0;"
-                           " min-height: 26px; font-size: 13px; font-weight: 500; }"
+                           " min-height: 26px; font-size: 14px; font-weight: 500; }"
                            "QPushButton#fold:hover { color: white; }")
         lay.replaceWidget(title, head)
         title.hide()
 
         def apply(open_, head=head, box=box, name=name):
-            head.setText(("▾  " if open_ else "▸  ") + name)
+            head.setText(name)
+            head.setIcon(icons.icon("chevron" if open_ else "chevron-right", C.t2))
+            head.setAccessibleDescription("ouvert" if open_ else "fermé")
             box.setVisible(open_)
 
         def flip(_=False, name=name, apply=apply):
@@ -556,8 +735,8 @@ def _side_menu(lay, cfg, page_key, boxes, current):
     menu.setObjectName("submenu")
     menu.setFixedWidth(150)
     menu.setStyleSheet(
-        f"QPushButton {{ background: transparent; color: {C.t2}; border: none; border-radius: 4px; text-align: left;"
-        f" padding: 0 10px; min-height: 32px; max-height: 32px; font-size: 13px; }}"
+        f"QPushButton {{ background: transparent; color: {C.t2}; border: none; border-radius: 5px; text-align: left;"
+        f" padding: 0 10px; min-height: 32px; max-height: 32px; font-size: 14px; }}"
         f"QPushButton:hover {{ color: {C.t1}; }}"
         f"QPushButton:checked {{ background: {C.raised}; color: {C.t1}; }}")
     ml = _V(menu)
